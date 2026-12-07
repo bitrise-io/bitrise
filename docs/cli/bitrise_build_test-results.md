@@ -14,8 +14,14 @@ where it is nested, and the identifier its test report gives it, if any.
 Test results are available once the build has finished, and only if the plan
 of the app's workspace includes test reports. Filters narrow the test cases
 listed, and suites left without any are left out; a suite's counts always
-cover all of its test cases. --sort orders the test cases within each suite,
-and --limit keeps the first ones across suites.
+cover all of its test cases. --sort orders the suites at every level and the
+test cases within each suite. --limit keeps the first test cases of the whole
+build in that order, or in report order without --sort, so --sort duration
+--order desc --limit 20 lists the 20 slowest test cases, under their suites.
+
+--flat lists the test cases as one list instead, in that order, each with the
+suites it is nested in: --flat --sort duration --order desc --limit 20 ranks
+the 20 slowest test cases of the build, --flat --flaky lists every flaky one.
 
 BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 "bitrise config set app_id ID").
@@ -31,6 +37,8 @@ bitrise build test-results BUILD_ID [flags]
   bitrise build test-results abc123 --app my-app-id --status failed,error
   bitrise build test-results abc123 --app my-app-id --status failed,error --sort duration --order desc --limit 20
   bitrise build test-results abc123 --app my-app-id --flaky
+  bitrise build test-results abc123 --app my-app-id --flat --sort duration --order desc --limit 20
+  bitrise build test-results abc123 --app my-app-id --flat --flaky
   bitrise build test-results abc123 --app my-app-id --suite LoginTests --name signin
   bitrise build test-results abc123 --app my-app-id --format json
 ```
@@ -41,12 +49,13 @@ bitrise build test-results BUILD_ID [flags]
       --app string          app ID (or set BITRISE_APP_ID)
       --class-name string   only test cases with this exact class name
       --flaky               only flaky test cases, or with --flaky=false only the ones that are not flaky
+      --flat                list the test cases as one list instead of grouped by suite, with the suites each is nested in
   -f, --format string       Output format. Accepted: raw (default), json, yml
   -h, --help                help for test-results
-      --limit int           list at most this many test cases, up to 1000 (default: all)
+      --limit int           list at most this many test cases, the first ones in --sort order across all suites, up to 1000 (default: all)
       --name string         only test cases whose name, as listed (Class.name), contains this text (case-insensitive)
       --order string        direction of --sort: asc, desc (default asc)
-      --sort string         sort the test cases within each suite by: duration, name, status. status puts error first, then failed, skipped and passed
+      --sort string         sort the suites at every level, and the test cases within each suite, or with --flat all test cases of the build, by: duration, name, status. name sorts on Class.name, ignoring case; status puts error first, then failed, skipped and passed
       --status strings      only test cases with one of these statuses (comma-separated or repeated): passed, failed, skipped, error
       --suite string        only the test suite with this exact name, at any depth, with the suites nested in it
 ```

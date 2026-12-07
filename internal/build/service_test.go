@@ -1141,7 +1141,11 @@ func TestService_TestResults_NameFilter(t *testing.T) {
 		{"matches name", TestResultsFilter{Name: "PASSWORD"}, []string{"LoginTests/testWrongPassword"}},
 		{"matches the name as listed", TestResultsFilter{Name: "SSOTests.testSAML"}, []string{"SSO/testSAML"}},
 		{"limit applies after it", TestResultsFilter{Name: "test", Limit: 2}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword"}},
-		{"limit counts a suite's own cases before its child suites'", TestResultsFilter{Name: "test", Limit: 4}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword", "LoginTests/testRetry", "SSO/testSAML"}},
+		{"limit without a sort keeps the cases listed first", TestResultsFilter{Name: "test", Limit: 4}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword", "LoginTests/testRetry", "SSO/testSAML"}},
+		{"limit ranks a nested suite's cases with its parent's", TestResultsFilter{Name: "test", SortBy: "duration", Limit: 2}, []string{"LoginTests/testOK", "SSO/testSAML"}},
+		{"limit ranks by status, ties in the order listed", TestResultsFilter{Name: "test", SortBy: "status", Limit: 3}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword", "SSO/testSAML"}},
+		{"descending limit keeps ties in the order listed", TestResultsFilter{Name: "test", SortBy: "status", SortOrder: "desc", Limit: 1}, []string{"LoginTests/testOK"}},
+		{"limit ranks by class name and name", TestResultsFilter{Name: "test", SortBy: "name", SortOrder: "desc", Limit: 1}, []string{"SSO/testSAML"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1231,6 +1235,80 @@ func TestService_TestResults_RequiresSlugs(t *testing.T) {
 	assert.Error(t, err)
 	_, err = svc.TestResults(context.Background(), "a", "", TestResultsFilter{})
 	assert.Error(t, err)
+}
+
+func TestService_TestCases(t *testing.T) {
+	var gotPath string
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{SortBy: "duration", SortOrder: "desc", Limit: 3})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/b-1/test-cases", gotPath)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}, "limit": {"3"}}, gotQuery)
+	require.Len(t, got.Items, 4, "the server applies the limit")
+	assert.Equal(t, FlatTestCase{
+		TestCase: TestCase{
+			Name: "testWrongPassword", ClassName: "LoginTests", TestSuites: []string{"AppTests", "LoginTests"}, Identifier: "LoginTests/testWrongPassword()",
+			Status: "failed", Message: "expected error", DurationMS: 1100,
+		},
+		SuitePath: []string{"LoginTests"},
+	}, got.Items[1])
+	assert.Equal(t, []string{"LoginTests", "SSO"}, got.Items[2].SuitePath)
+}
+
+func TestService_TestCases_NameFilterKeepsTheFirstMatches(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "logintests.", SortBy: "duration", SortOrder: "desc", Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}}, gotQuery, "the limit is applied after the name filter")
+	var names []string
+	for _, tc := range got.Items {
+		names = append(names, tc.Name)
+	}
+	assert.Equal(t, []string{"testRetry", "testWrongPassword"}, names)
+
+	got, err = svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "nothing-matches"})
+	require.NoError(t, err)
+	assert.NotNil(t, got.Items, "an empty result must render as [] not null")
+	assert.Empty(t, got.Items)
+}
+
+func TestService_TestCases_ChecksTheRequest(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	_, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{SortOrder: "desc"})
+	require.EqualError(t, err, "a sort order needs a sort field")
+	_, err = svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.EqualError(t, err, `build "b-1" not found`)
+}
+
+func TestTestCasesResult_JSONShape(t *testing.T) {
+	res := TestCasesResult{Items: []FlatTestCase{{
+		TestCase:  TestCase{Name: "c", ClassName: "K", Identifier: "K/c()", Status: "passed", DurationMS: 5},
+		SuitePath: []string{"P", "S"},
+	}}}
+	const want = `{"items":[{"name":"c","class_name":"K","identifier":"K/c()","status":"passed","duration_ms":5,"flaky":false,"suite_path":["P","S"]}]}`
+	b, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(b))
+
+	y, err := yaml.Marshal(res)
+	require.NoError(t, err)
+	assert.Equal(t, "items:\n- name: c\n  class_name: K\n  identifier: K/c()\n  status: passed\n  duration_ms: 5\n  flaky: false\n  suite_path:\n  - P\n  - S\n", string(y))
 }
 
 func TestTestResultsResult_JSONShape(t *testing.T) {
@@ -1402,4 +1480,13 @@ const testResultsJSON = `{"test_suites": [
       "test_suites": []}
    ]},
   {"name": "Empty", "test_count": 0, "failure_count": 0, "error_count": 0, "skipped_count": 0, "duration_in_ms": 0, "test_cases": [], "test_suites": []}
+]}`
+
+const testCasesJSON = `{"test_cases": [
+  {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true, "suite_path": ["LoginTests"]},
+  {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "expected error", "duration_in_ms": 1100,
+   "test_suites": ["AppTests", "LoginTests"], "properties": [{"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}],
+   "suite_path": ["LoginTests"], "test_case_identifier": "LoginTests/testWrongPassword()"},
+  {"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300, "suite_path": ["LoginTests", "SSO"]},
+  {"name": "testOK", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 120, "suite_path": ["LoginTests"]}
 ]}`

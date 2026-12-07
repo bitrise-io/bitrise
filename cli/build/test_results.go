@@ -17,7 +17,7 @@ import (
 // NewTestResultsCommand returns the `build test-results` subcommand.
 func NewTestResultsCommand() *cobra.Command {
 	var filter internalbuild.TestResultsFilter
-	var flaky bool
+	var flaky, flat bool
 
 	cmd := &cobra.Command{
 		Use:   "test-results BUILD_ID",
@@ -32,8 +32,14 @@ where it is nested, and the identifier its test report gives it, if any.
 Test results are available once the build has finished, and only if the plan
 of the app's workspace includes test reports. Filters narrow the test cases
 listed, and suites left without any are left out; a suite's counts always
-cover all of its test cases. --sort orders the test cases within each suite,
-and --limit keeps the first ones across suites.
+cover all of its test cases. --sort orders the suites at every level and the
+test cases within each suite. --limit keeps the first test cases of the whole
+build in that order, or in report order without --sort, so --sort duration
+--order desc --limit 20 lists the 20 slowest test cases, under their suites.
+
+--flat lists the test cases as one list instead, in that order, each with the
+suites it is nested in: --flat --sort duration --order desc --limit 20 ranks
+the 20 slowest test cases of the build, --flat --flaky lists every flaky one.
 
 BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 "bitrise config set app_id ID").`,
@@ -41,6 +47,8 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
   bitrise build test-results abc123 --app my-app-id --status failed,error
   bitrise build test-results abc123 --app my-app-id --status failed,error --sort duration --order desc --limit 20
   bitrise build test-results abc123 --app my-app-id --flaky
+  bitrise build test-results abc123 --app my-app-id --flat --sort duration --order desc --limit 20
+  bitrise build test-results abc123 --app my-app-id --flat --flaky
   bitrise build test-results abc123 --app my-app-id --suite LoginTests --name signin
   bitrise build test-results abc123 --app my-app-id --format json`,
 		Args: cobra.ExactArgs(1),
@@ -64,7 +72,18 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 				return err
 			}
 
-			res, err := internalbuild.NewService(client).TestResults(cmd.Context(), appSlug, args[0], filter)
+			svc := internalbuild.NewService(client)
+			if flat {
+				res, err := svc.TestCases(cmd.Context(), appSlug, args[0], filter)
+				if err != nil {
+					return err
+				}
+				return output.Render(cmd.OutOrStdout(), output.Format, res, func(w io.Writer, res internalbuild.TestCasesResult) error {
+					return printTestCasesText(w, res, filter)
+				})
+			}
+
+			res, err := svc.TestResults(cmd.Context(), appSlug, args[0], filter)
 			if err != nil {
 				return err
 			}
@@ -80,9 +99,10 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 	cmd.Flags().StringVar(&filter.Suite, "suite", "", "only the test suite with this exact name, at any depth, with the suites nested in it")
 	cmd.Flags().StringVar(&filter.ClassName, "class-name", "", "only test cases with this exact class name")
 	cmd.Flags().StringVar(&filter.Name, "name", "", "only test cases whose name, as listed (Class.name), contains this text (case-insensitive)")
-	cmd.Flags().StringVar(&filter.SortBy, "sort", "", fmt.Sprintf("sort the test cases within each suite by: %s. status puts error first, then failed, skipped and passed", strings.Join(internalbuild.TestSortFields, ", ")))
+	cmd.Flags().StringVar(&filter.SortBy, "sort", "", fmt.Sprintf("sort the suites at every level, and the test cases within each suite, or with --flat all test cases of the build, by: %s. name sorts on Class.name, ignoring case; status puts error first, then failed, skipped and passed", strings.Join(internalbuild.TestSortFields, ", ")))
 	cmd.Flags().StringVar(&filter.SortOrder, "order", "", fmt.Sprintf("direction of --sort: %s (default asc)", strings.Join(internalbuild.TestSortOrders, ", ")))
-	cmd.Flags().IntVar(&filter.Limit, "limit", 0, fmt.Sprintf("list at most this many test cases, up to %d (default: all)", internalbuild.MaxTestResultsLimit))
+	cmd.Flags().BoolVar(&flat, "flat", false, "list the test cases as one list instead of grouped by suite, with the suites each is nested in")
+	cmd.Flags().IntVar(&filter.Limit, "limit", 0, fmt.Sprintf("list at most this many test cases, the first ones in --sort order across all suites, up to %d (default: all)", internalbuild.MaxTestResultsLimit))
 	cmdutil.AddAppFlag(cmd.Flags(), "app ID (or set BITRISE_APP_ID)")
 	cmd.Flags().StringP(cmdutil.FormatKey, "f", "", "Output format. Accepted: raw (default), json, yml")
 
@@ -104,14 +124,7 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 // span lines, so they go under their test case rather than in a column.
 func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filter internalbuild.TestResultsFilter) error {
 	if len(res.TestSuites) == 0 {
-		msg := "No test results found."
-		// A limit alone can only leave nothing when there was nothing to begin with.
-		unlimited := filter
-		unlimited.Limit = 0
-		if unlimited.IsSet() {
-			msg = "No test cases match the filters."
-		}
-		_, err := fmt.Fprintln(w, msg)
+		_, err := fmt.Fprintln(w, noTestCasesMessage(filter))
 		return err
 	}
 
@@ -123,36 +136,7 @@ func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filt
 		fmt.Fprintf(&b, "%s%s  %s\n", indent, s.Bold.Render(su.Name), s.Dim.Render(testCounts(su.TestCount, su.FailureCount, su.ErrorCount, su.SkippedCount, su.DurationMS)))
 		for _, tc := range su.TestCases {
 			shown++
-			// Pad outside the styled text: ANSI codes would count toward the width.
-			status := s.TestStatus(tc.Status).Render(tc.Status) + strings.Repeat(" ", max(0, len("skipped")-len(tc.Status)))
-			fmt.Fprintf(&b, "%s  %s  %s  %s", indent, status, internalbuild.TestCaseDisplayName(tc.ClassName, tc.Name), s.Dim.Render(testDuration(tc.DurationMS)))
-			if tc.Flaky {
-				fmt.Fprintf(&b, "  %s", s.Bold.Render("flaky"))
-			}
-			if len(tc.Runs) > 1 {
-				fmt.Fprintf(&b, "  %s", s.Dim.Render(fmt.Sprintf("%d runs", len(tc.Runs))))
-			}
-			if len(tc.TestSuites) > 0 {
-				fmt.Fprintf(&b, "  %s %s", s.Dim.Render("suites:"), strings.Join(tc.TestSuites, " › "))
-			}
-			if tc.Identifier != "" {
-				fmt.Fprintf(&b, "  %s", s.Dim.Render("identifier: "+tc.Identifier))
-			}
-			b.WriteString("\n")
-			if msg := strings.TrimSpace(tc.Message); msg != "" && (tc.Status == "failed" || tc.Status == "error") {
-				for _, line := range strings.Split(msg, "\n") {
-					fmt.Fprintf(&b, "%s    %s\n", indent, line)
-				}
-			}
-			if len(tc.Runs) > 1 {
-				for i, run := range tc.Runs {
-					msg := strings.TrimSpace(run.Message)
-					if msg == "" || (run.Status != "failed" && run.Status != "error") {
-						continue
-					}
-					fmt.Fprintf(&b, "%s    %s %s\n", indent, s.Dim.Render(fmt.Sprintf("run %d %s:", i+1, run.Status)), strings.ReplaceAll(msg, "\n", "\n"+indent+"    "))
-				}
-			}
+			writeTestCase(&b, s, tc, indent+"  ", "")
 		}
 		for _, child := range su.TestSuites {
 			printSuite(child, indent+"  ")
@@ -180,6 +164,80 @@ func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filt
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// printTestCasesText renders one line per test case, in the order listed, with
+// the suites it is nested in.
+func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter internalbuild.TestResultsFilter) error {
+	if len(res.Items) == 0 {
+		_, err := fmt.Fprintln(w, noTestCasesMessage(filter))
+		return err
+	}
+
+	s := style.New(w)
+	var b strings.Builder
+	for _, tc := range res.Items {
+		writeTestCase(&b, s, tc.TestCase, "", strings.Join(tc.SuitePath, " › "))
+	}
+	noun := "test cases"
+	if len(res.Items) == 1 {
+		noun = "test case"
+	}
+	if filter.IsSet() {
+		fmt.Fprintf(&b, "\n%d %s shown.\n", len(res.Items), noun)
+	} else {
+		fmt.Fprintf(&b, "\n%d %s.\n", len(res.Items), noun)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func noTestCasesMessage(filter internalbuild.TestResultsFilter) string {
+	// A limit alone can only leave nothing when there was nothing to begin with.
+	unlimited := filter
+	unlimited.Limit = 0
+	if unlimited.IsSet() {
+		return "No test cases match the filters."
+	}
+	return "No test results found."
+}
+
+// writeTestCase writes a test case line, then the messages of its failure and
+// of its failed runs. suitePath, when set, names the suites it is nested in.
+func writeTestCase(b *strings.Builder, s style.Styles, tc internalbuild.TestCase, indent, suitePath string) {
+	// Pad outside the styled text: ANSI codes would count toward the width.
+	status := s.TestStatus(tc.Status).Render(tc.Status) + strings.Repeat(" ", max(0, len("skipped")-len(tc.Status)))
+	fmt.Fprintf(b, "%s%s  %s  %s", indent, status, internalbuild.TestCaseDisplayName(tc.ClassName, tc.Name), s.Dim.Render(testDuration(tc.DurationMS)))
+	if tc.Flaky {
+		fmt.Fprintf(b, "  %s", s.Bold.Render("flaky"))
+	}
+	if len(tc.Runs) > 1 {
+		fmt.Fprintf(b, "  %s", s.Dim.Render(fmt.Sprintf("%d runs", len(tc.Runs))))
+	}
+	if suitePath != "" {
+		fmt.Fprintf(b, "  %s %s", s.Dim.Render("in:"), suitePath)
+	}
+	if len(tc.TestSuites) > 0 {
+		fmt.Fprintf(b, "  %s %s", s.Dim.Render("suites:"), strings.Join(tc.TestSuites, " › "))
+	}
+	if tc.Identifier != "" {
+		fmt.Fprintf(b, "  %s", s.Dim.Render("identifier: "+tc.Identifier))
+	}
+	b.WriteString("\n")
+	if msg := strings.TrimSpace(tc.Message); msg != "" && (tc.Status == "failed" || tc.Status == "error") {
+		for _, line := range strings.Split(msg, "\n") {
+			fmt.Fprintf(b, "%s  %s\n", indent, line)
+		}
+	}
+	if len(tc.Runs) > 1 {
+		for i, run := range tc.Runs {
+			msg := strings.TrimSpace(run.Message)
+			if msg == "" || (run.Status != "failed" && run.Status != "error") {
+				continue
+			}
+			fmt.Fprintf(b, "%s  %s %s\n", indent, s.Dim.Render(fmt.Sprintf("run %d %s:", i+1, run.Status)), strings.ReplaceAll(msg, "\n", "\n"+indent+"  "))
+		}
+	}
 }
 
 func testCounts(tests, failures, errs, skipped int, durationMS int64) string {

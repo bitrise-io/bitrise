@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -167,6 +168,74 @@ func TestTestResultsCmd_JSONKeepsSuitesAndIdentifier(t *testing.T) {
 	assert.NotContains(t, tc, "properties", "only the identifier of the properties is exposed")
 }
 
+func TestTestResultsCmd_Flat(t *testing.T) {
+	var gotPath string
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+
+	cmd, out := newTestTestResultsCmd(t, srv.URL)
+	cmd.SetArgs([]string{"build-1", "--app", "my-app", "--flat", "--sort", "duration", "--order", "desc", "--limit", "3"})
+	require.NoError(t, cmd.Execute())
+
+	assert.Equal(t, "/apps/my-app/builds/build-1/test-cases", gotPath)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}, "limit": {"3"}}, gotQuery)
+	assert.Equal(t, `passed   LoginTests.testRetry  1.3s  flaky  2 runs  in: LoginTests
+  run 1 failed: timeout
+failed   LoginTests.testWrongPassword  1.1s  in: LoginTests  suites: AppTests › LoginTests  identifier: LoginTests/testWrongPassword()
+  expected error
+  at line 12
+error    SSOTests.testSAML  300ms  in: LoginTests › SSO
+  crashed
+
+3 test cases shown.
+`, out.String())
+}
+
+func TestTestResultsCmd_FlatWithoutFilters(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+
+	cmd, out := newTestTestResultsCmd(t, srv.URL)
+	cmd.SetArgs([]string{"build-1", "--app", "my-app", "--flat"})
+	require.NoError(t, cmd.Execute())
+	assert.True(t, strings.HasSuffix(out.String(), "\n3 test cases.\n"), out.String())
+
+	srv = newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"test_cases": []}`))
+	})
+	cmd, out = newTestTestResultsCmd(t, srv.URL)
+	cmd.SetArgs([]string{"build-1", "--app", "my-app", "--flat", "--status", "skipped"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "No test cases match the filters.\n", out.String())
+}
+
+func TestTestResultsCmd_FlatJSON(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+
+	cmd, out := newTestTestResultsCmd(t, srv.URL)
+	cmd.SetArgs([]string{"build-1", "--app", "my-app", "--flat", "--format", "json"})
+	require.NoError(t, cmd.Execute())
+
+	var got struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got), out.String())
+	require.Len(t, got.Items, 3)
+	tc := got.Items[1]
+	assert.Equal(t, "testWrongPassword", tc["name"])
+	assert.Equal(t, []any{"LoginTests"}, tc["suite_path"])
+	assert.Equal(t, []any{"AppTests", "LoginTests"}, tc["test_suites"])
+	assert.Equal(t, "LoginTests/testWrongPassword()", tc["identifier"])
+	assert.NotContains(t, tc, "properties")
+	assert.NotContains(t, tc, "test_case_identifier", "the identifier keeps the key the tree view uses")
+}
+
 func TestTestResultsCmd_BuildNotFinished(t *testing.T) {
 	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -239,4 +308,13 @@ const testResultsJSON = `{"test_suites": [
       "test_suites": []}
    ]},
   {"name": "Empty", "test_count": 0, "failure_count": 0, "error_count": 0, "skipped_count": 0, "duration_in_ms": 0, "test_cases": [], "test_suites": []}
+]}`
+
+const testCasesJSON = `{"test_cases": [
+  {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true,
+   "runs": [{"status": "failed", "message": "timeout", "duration_in_ms": 900}, {"status": "passed", "duration_in_ms": 400}], "suite_path": ["LoginTests"]},
+  {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "expected error\nat line 12", "duration_in_ms": 1100,
+   "test_suites": ["AppTests", "LoginTests"], "properties": [{"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}],
+   "suite_path": ["LoginTests"], "test_case_identifier": "LoginTests/testWrongPassword()"},
+  {"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300, "suite_path": ["LoginTests", "SSO"]}
 ]}`

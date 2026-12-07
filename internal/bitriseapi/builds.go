@@ -455,9 +455,10 @@ type TestRun struct {
 }
 
 // TestResultsQuery narrows, sorts and limits the test cases of
-// BuildTestResults. Zero fields are not sent. Suite and ClassName are exact
-// names. SortOrder is only valid with SortBy. Limit counts test cases across
-// suites, in response order.
+// BuildTestResults and BuildTestCases. Zero fields are not sent. Suite and
+// ClassName are exact names. SortOrder is only valid with SortBy. Limit keeps
+// the first test cases of the whole build in sort order, or in report order
+// without SortBy.
 type TestResultsQuery struct {
 	Statuses  []string
 	Suite     string
@@ -470,9 +471,34 @@ type TestResultsQuery struct {
 
 // BuildTestResults fetches the test report of a finished build. With any
 // filter or limit, the server drops the suites left without test cases, and
-// keeps the counts of the rest as reported.
+// keeps the counts of the rest as reported. SortBy orders the suites at every
+// level by their first test case, and the test cases within each suite.
 // Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-results.
 func (c *Client) BuildTestResults(ctx context.Context, appSlug, buildSlug string, q TestResultsQuery) (BuildTestResults, error) {
+	return get[BuildTestResults](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/test-results", q.params())
+}
+
+// BuildTestCases is the response of
+// GET /apps/{app-slug}/builds/{build-slug}/test-cases.
+type BuildTestCases struct {
+	TestCases []FlatTestCase `json:"test_cases"`
+}
+
+// FlatTestCase is a test case of BuildTestCases. SuitePath names the suites
+// the report nests it in, outermost first.
+type FlatTestCase struct {
+	TestCase
+	SuitePath []string `json:"suite_path"`
+}
+
+// BuildTestCases fetches the test cases of a finished build as one list,
+// sorted and limited across all suites.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-cases.
+func (c *Client) BuildTestCases(ctx context.Context, appSlug, buildSlug string, q TestResultsQuery) (BuildTestCases, error) {
+	return get[BuildTestCases](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/test-cases", q.params())
+}
+
+func (q TestResultsQuery) params() url.Values {
 	params := url.Values{}
 	for _, st := range q.Statuses {
 		params.Add("status", st)
@@ -495,7 +521,7 @@ func (c *Client) BuildTestResults(ctx context.Context, appSlug, buildSlug string
 	if q.Limit > 0 {
 		params.Set("limit", strconv.Itoa(q.Limit))
 	}
-	return get[BuildTestResults](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/test-results", params)
+	return params
 }
 
 // streamRawLog GETs rawURL and copies the body to w. rawURL is expected to

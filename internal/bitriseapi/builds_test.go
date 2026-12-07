@@ -518,6 +518,31 @@ func TestBuildTestResults_PathAndParse(t *testing.T) {
 	assert.Equal(t, "SSO", su.TestSuites[0].Name)
 }
 
+func TestBuildTestCases_PathQueryAndParse(t *testing.T) {
+	var gotPath string
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(`{"test_cases": [
+  {"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300,
+   "test_suites": ["SSO"], "properties": [{"key": "test-identifier", "value": "SSOTests/testSAML()"}],
+   "suite_path": ["LoginTests", "SSO"], "test_case_identifier": "SSOTests/testSAML()"}
+]}`))
+	})
+
+	res, err := newAPIClient(t, srv.URL, "t").BuildTestCases(context.Background(), "my-app", "my-build", TestResultsQuery{SortBy: "duration", SortOrder: "desc", Limit: 20})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/my-build/test-cases", gotPath)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}, "limit": {"20"}}, gotQuery)
+	assert.Equal(t, []FlatTestCase{{
+		TestCase: TestCase{
+			Name: "testSAML", ClassName: "SSOTests", Status: "error", Message: "crashed", DurationInMS: 300,
+			TestSuites: []string{"SSO"}, Properties: []TestProperty{{Key: "test-identifier", Value: "SSOTests/testSAML()"}},
+		},
+		SuitePath: []string{"LoginTests", "SSO"},
+	}}, res.TestCases)
+}
+
 func TestBuildLogSummary_Query(t *testing.T) {
 	var gotQuery url.Values
 	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {

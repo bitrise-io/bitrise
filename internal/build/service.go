@@ -3,6 +3,7 @@ package build
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -190,6 +191,18 @@ type TestResultsResult struct {
 	TestSuites []TestSuite `json:"test_suites" yaml:"test_suites"`
 }
 
+// TestCasesResult is the test cases of a build as one list.
+type TestCasesResult struct {
+	Items []FlatTestCase `json:"items" yaml:"items"`
+}
+
+// FlatTestCase is a test case of TestCasesResult. SuitePath names the suites
+// the report nests it in, outermost first, which can differ from TestSuites.
+type FlatTestCase struct {
+	TestCase  `yaml:",inline"`
+	SuitePath []string `json:"suite_path" yaml:"suite_path"`
+}
+
 // TestSuite is one suite of a build's test report. The counts and duration
 // are the suite's own totals as reported, and stay so when a filter leaves
 // out some of its test cases.
@@ -245,9 +258,10 @@ const MaxTestResultsLimit = 1000
 // must match. Statuses matches any of the listed statuses. Suite is the exact
 // name of a suite at any depth, and keeps that suite's whole subtree.
 // ClassName is an exact class name. Name is a case-insensitive substring of a
-// test case's name or class name. SortBy sorts the test cases within each
-// suite, and SortOrder, which needs SortBy, sets its direction. Limit keeps
-// the first test cases across suites: a suite's own, then its nested suites'.
+// test case's name or class name. SortBy sorts the suites at every level and
+// the test cases within each suite, and SortOrder, which needs SortBy, sets
+// its direction. Limit keeps the first test cases of the whole build in that
+// order, or in report order without SortBy.
 // Name is matched on the client, everything else on the server.
 type TestResultsFilter struct {
 	Statuses  []string
@@ -682,35 +696,80 @@ func ValidateStepStatus(status string) error {
 // dropped.
 // Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-results.
 func (s *Service) TestResults(ctx context.Context, appSlug, buildSlug string, f TestResultsFilter) (TestResultsResult, error) {
+	if err := s.checkTestResultsRequest(appSlug, buildSlug, f); err != nil {
+		return TestResultsResult{}, err
+	}
+	resp, err := s.client.BuildTestResults(ctx, appSlug, buildSlug, f.query())
+	if err != nil {
+		return TestResultsResult{}, testResultsError(err, buildSlug)
+	}
+	suites := testSuitesFromAPI(resp.TestSuites, strings.ToLower(f.Name))
+	if f.Name != "" && f.Limit > 0 {
+		suites = limitTestCases(suites, f)
+	}
+	return TestResultsResult{TestSuites: suites}, nil
+}
+
+// TestCases returns the test cases of a finished build as one list, narrowed
+// by f, with the sort and limit applied across all suites.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-cases.
+func (s *Service) TestCases(ctx context.Context, appSlug, buildSlug string, f TestResultsFilter) (TestCasesResult, error) {
+	if err := s.checkTestResultsRequest(appSlug, buildSlug, f); err != nil {
+		return TestCasesResult{}, err
+	}
+	resp, err := s.client.BuildTestCases(ctx, appSlug, buildSlug, f.query())
+	if err != nil {
+		return TestCasesResult{}, testResultsError(err, buildSlug)
+	}
+	name := strings.ToLower(f.Name)
+	items := []FlatTestCase{}
+	for _, tc := range resp.TestCases {
+		if name != "" && !strings.Contains(strings.ToLower(TestCaseDisplayName(tc.ClassName, tc.Name)), name) {
+			continue
+		}
+		items = append(items, FlatTestCase{TestCase: testCaseFromAPI(tc.TestCase), SuitePath: tc.SuitePath})
+	}
+	// The list comes sorted, so the first ones left by the name filter are
+	// the ones the server's limit would have kept.
+	if f.Name != "" && f.Limit > 0 && len(items) > f.Limit {
+		items = items[:f.Limit]
+	}
+	return TestCasesResult{Items: items}, nil
+}
+
+func (s *Service) checkTestResultsRequest(appSlug, buildSlug string, f TestResultsFilter) error {
 	if s.client == nil {
-		return TestResultsResult{}, fmt.Errorf("API client not configured")
+		return fmt.Errorf("API client not configured")
 	}
 	if appSlug == "" {
-		return TestResultsResult{}, fmt.Errorf("app ID is required")
+		return fmt.Errorf("app ID is required")
 	}
 	if buildSlug == "" {
-		return TestResultsResult{}, fmt.Errorf("build ID is required")
+		return fmt.Errorf("build ID is required")
 	}
 	for _, st := range f.Statuses {
 		if !slices.Contains(TestStatuses, st) {
-			return TestResultsResult{}, fmt.Errorf("unknown test status %q (expected: %s)", st, strings.Join(TestStatuses, ", "))
+			return fmt.Errorf("unknown test status %q (expected: %s)", st, strings.Join(TestStatuses, ", "))
 		}
 	}
 	if f.SortBy != "" && !slices.Contains(TestSortFields, f.SortBy) {
-		return TestResultsResult{}, fmt.Errorf("unknown sort field %q (expected: %s)", f.SortBy, strings.Join(TestSortFields, ", "))
+		return fmt.Errorf("unknown sort field %q (expected: %s)", f.SortBy, strings.Join(TestSortFields, ", "))
 	}
 	if f.SortOrder != "" {
 		if !slices.Contains(TestSortOrders, f.SortOrder) {
-			return TestResultsResult{}, fmt.Errorf("unknown sort order %q (expected: %s)", f.SortOrder, strings.Join(TestSortOrders, ", "))
+			return fmt.Errorf("unknown sort order %q (expected: %s)", f.SortOrder, strings.Join(TestSortOrders, ", "))
 		}
 		if f.SortBy == "" {
-			return TestResultsResult{}, fmt.Errorf("a sort order needs a sort field")
+			return fmt.Errorf("a sort order needs a sort field")
 		}
 	}
 	if f.Limit < 0 || f.Limit > MaxTestResultsLimit {
-		return TestResultsResult{}, fmt.Errorf("limit must be between 1 and %d", MaxTestResultsLimit)
+		return fmt.Errorf("limit must be between 1 and %d", MaxTestResultsLimit)
 	}
+	return nil
+}
 
+func (f TestResultsFilter) query() bitriseapi.TestResultsQuery {
 	q := bitriseapi.TestResultsQuery{
 		Statuses:  f.Statuses,
 		Suite:     f.Suite,
@@ -719,38 +778,34 @@ func (s *Service) TestResults(ctx context.Context, appSlug, buildSlug string, f 
 		SortBy:    f.SortBy,
 		SortOrder: f.SortOrder,
 	}
-	// The server would apply the limit before the name filter below, and leave
-	// fewer test cases than asked for.
+	// The server would apply the limit before the name filter, which runs on
+	// the client, and leave fewer test cases than asked for.
 	if f.Name == "" {
 		q.Limit = f.Limit
 	}
-	resp, err := s.client.BuildTestResults(ctx, appSlug, buildSlug, q)
-	if err != nil {
-		var apiErr *bitriseapi.APIError
-		if errors.As(err, &apiErr) {
-			switch apiErr.StatusCode {
-			case http.StatusBadRequest:
-				// Either the build has not finished yet or a filter value is
-				// invalid; the message says which.
-				if apiErr.Message != "" {
-					return TestResultsResult{}, errors.New(apiErr.Message)
-				}
-			case http.StatusForbidden:
-				if apiErr.Message != "" {
-					return TestResultsResult{}, errors.New(apiErr.Message)
-				}
-				return TestResultsResult{}, fmt.Errorf("the plan of the app's workspace does not include test reports")
-			case http.StatusNotFound:
-				return TestResultsResult{}, fmt.Errorf("build %q not found", buildSlug)
+	return q
+}
+
+func testResultsError(err error, buildSlug string) error {
+	var apiErr *bitriseapi.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusBadRequest:
+			// Either the build has not finished yet or a filter value is
+			// invalid; the message says which.
+			if apiErr.Message != "" {
+				return errors.New(apiErr.Message)
 			}
+		case http.StatusForbidden:
+			if apiErr.Message != "" {
+				return errors.New(apiErr.Message)
+			}
+			return fmt.Errorf("the plan of the app's workspace does not include test reports")
+		case http.StatusNotFound:
+			return fmt.Errorf("build %q not found", buildSlug)
 		}
-		return TestResultsResult{}, err
 	}
-	suites := testSuitesFromAPI(resp.TestSuites, strings.ToLower(f.Name))
-	if f.Name != "" && f.Limit > 0 {
-		suites, _ = limitTestCases(suites, f.Limit)
-	}
-	return TestResultsResult{TestSuites: suites}, nil
+	return err
 }
 
 // AbortRequest describes a build-abort operation.
@@ -935,25 +990,87 @@ func TestCaseDisplayName(className, name string) string {
 }
 
 // limitTestCases keeps the first limit test cases in the order the server
-// counts its own limit: a suite's own test cases, then its child suites'. It
-// drops the suites left without any, and returns how many of limit are left.
-func limitTestCases(suites []TestSuite, limit int) ([]TestSuite, int) {
+// applies its own limit in: all test cases of the build ranked together by
+// the sort, or in the order listed without one, ties keeping that order. It
+// drops the suites left without any.
+func limitTestCases(suites []TestSuite, f TestResultsFilter) []TestSuite {
+	var ranked []*TestCase
+	var collect func(suites []TestSuite)
+	collect = func(suites []TestSuite) {
+		for i := range suites {
+			for j := range suites[i].TestCases {
+				ranked = append(ranked, &suites[i].TestCases[j])
+			}
+			collect(suites[i].TestSuites)
+		}
+	}
+	collect(suites)
+
+	if f.SortBy != "" {
+		slices.SortStableFunc(ranked, func(a, b *TestCase) int {
+			order := compareTestCases(*a, *b, f.SortBy)
+			if f.SortOrder == "desc" {
+				return -order
+			}
+			return order
+		})
+	}
+	kept := map[*TestCase]bool{}
+	for _, tc := range ranked[:min(f.Limit, len(ranked))] {
+		kept[tc] = true
+	}
+	return keepTestCases(suites, kept)
+}
+
+func compareTestCases(a, b TestCase, sortBy string) int {
+	switch sortBy {
+	case "duration":
+		return cmp.Compare(a.DurationMS, b.DurationMS)
+	case "name":
+		return cmp.Compare(testCaseSortName(a), testCaseSortName(b))
+	case "status":
+		return cmp.Compare(testStatusRank(a.Status), testStatusRank(b.Status))
+	}
+	return 0
+}
+
+// testCaseSortName is the server's name sort key: class_name.name, ignoring
+// case. Unlike TestCaseDisplayName, it keeps a class name the name already
+// starts with.
+func testCaseSortName(tc TestCase) string {
+	if tc.ClassName == "" {
+		return strings.ToLower(tc.Name)
+	}
+	return strings.ToLower(tc.ClassName + "." + tc.Name)
+}
+
+func testStatusRank(status string) int {
+	if i := slices.Index(testStatusSortOrder, status); i >= 0 {
+		return i
+	}
+	return len(testStatusSortOrder)
+}
+
+var testStatusSortOrder = []string{"error", "failed", "skipped", "passed"}
+
+func keepTestCases(suites []TestSuite, kept map[*TestCase]bool) []TestSuite {
 	out := []TestSuite{}
 	for _, su := range suites {
-		if limit == 0 {
-			break
+		cases := []TestCase{}
+		for i := range su.TestCases {
+			if kept[&su.TestCases[i]] {
+				cases = append(cases, su.TestCases[i])
+			}
 		}
-		if len(su.TestCases) > limit {
-			su.TestCases = su.TestCases[:limit]
-		}
-		limit -= len(su.TestCases)
-		su.TestSuites, limit = limitTestCases(su.TestSuites, limit)
-		if len(su.TestCases) == 0 && len(su.TestSuites) == 0 {
+		nested := keepTestCases(su.TestSuites, kept)
+		if len(cases) == 0 && len(nested) == 0 {
 			continue
 		}
+		su.TestCases = cases
+		su.TestSuites = nested
 		out = append(out, su)
 	}
-	return out, limit
+	return out
 }
 
 // testIdentifierProperty is the test case property test reports use for the
