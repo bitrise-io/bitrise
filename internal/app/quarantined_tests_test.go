@@ -248,6 +248,5 @@ func TestAddQuarantinedTest_FromBuildPassesTestResultsErrors(t *testing.T) {
 	})
 
 	_, err := NewService(newAPIClient(t, srv.URL)).AddQuarantinedTest(context.Background(), "my-app", AddQuarantinedTestOptions{TestCaseName: "x", BuildID: "b-1"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "does not include test reports")
+	assert.ErrorContains(t, err, "Test reports are not available on the plan of this workspace")
 }
