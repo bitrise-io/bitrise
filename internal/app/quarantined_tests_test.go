@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -27,8 +28,8 @@ func TestListQuarantinedTests_MapsAPIShape(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, QuarantinedTestsResult{Items: []QuarantinedTest{{
 		ID:              "qt-1",
-		TestCaseName:    "test_login",
-		TestSuiteName:   []string{"LoginTests"},
+		Name:            "test_login",
+		TestSuites:      []string{"LoginTests"},
 		QuarantinedAt:   time.Date(2026, 11, 4, 10, 15, 0, 0, time.UTC),
 		QuarantinedBy:   "jdoe",
 		Filters:         QuarantineFilters{Branches: []string{}, Targets: []string{"primary"}},
@@ -50,23 +51,23 @@ func TestListQuarantinedTests_EmptyIsNotNil(t *testing.T) {
 
 func TestQuarantinedTest_JSONAndYAMLShape(t *testing.T) {
 	qt := QuarantinedTest{
-		ID:                 "qt-1",
-		TestCaseName:       "test_login",
-		TestCaseIdentifier: "LoginSpec#test_login",
-		TestSuiteName:      []string{"LoginTests"},
-		ClassName:          "LoginSpec",
-		Comment:            "Flaky",
-		QuarantinedAt:      time.Date(2026, 11, 4, 10, 15, 0, 0, time.UTC),
-		QuarantinedBy:      "jdoe",
-		Filters:            QuarantineFilters{Branches: []string{"main"}, Targets: []string{}},
-		QuarantinedFrom:    QuarantineSource{Source: "build", ID: "build-1", Number: 42},
+		ID:              "qt-1",
+		Name:            "test_login",
+		ClassName:       "LoginSpec",
+		TestSuites:      []string{"LoginTests"},
+		Identifier:      "LoginSpec#test_login",
+		Comment:         "Flaky",
+		QuarantinedAt:   time.Date(2026, 11, 4, 10, 15, 0, 0, time.UTC),
+		QuarantinedBy:   "jdoe",
+		Filters:         QuarantineFilters{Branches: []string{"main"}, Targets: []string{}},
+		QuarantinedFrom: QuarantineSource{Source: "build", ID: "build-1", Number: 42},
 	}
 
 	b, err := json.Marshal(qt)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{
-		"id":"qt-1","test_case_name":"test_login","test_case_identifier":"LoginSpec#test_login",
-		"test_suite_name":["LoginTests"],"class_name":"LoginSpec","comment":"Flaky",
+		"id":"qt-1","name":"test_login","class_name":"LoginSpec","test_suites":["LoginTests"],
+		"identifier":"LoginSpec#test_login","comment":"Flaky",
 		"quarantined_at":"2026-11-04T10:15:00Z","quarantined_by":"jdoe",
 		"filters":{"branches":["main"],"targets":[]},
 		"quarantined_from":{"source":"build","id":"build-1","number":42}
@@ -76,7 +77,7 @@ func TestQuarantinedTest_JSONAndYAMLShape(t *testing.T) {
 	require.NoError(t, err)
 	var keys map[string]any
 	require.NoError(t, yaml.Unmarshal(y, &keys))
-	for _, k := range []string{"id", "test_case_name", "test_case_identifier", "test_suite_name", "class_name", "comment", "quarantined_at", "quarantined_by", "filters", "quarantined_from"} {
+	for _, k := range []string{"id", "name", "class_name", "test_suites", "identifier", "comment", "quarantined_at", "quarantined_by", "filters", "quarantined_from"} {
 		assert.Contains(t, keys, k)
 	}
 }
@@ -113,8 +114,37 @@ func TestAddQuarantinedTest_ConflictNamesExisting(t *testing.T) {
 	})
 
 	_, err := NewService(newAPIClient(t, srv.URL)).AddQuarantinedTest(context.Background(), "my-app", AddQuarantinedTestOptions{TestCaseName: "x", TestSuiteName: []string{"y"}})
-	require.Error(t, err)
-	assert.Equal(t, "the test is already quarantined as qt-existing; change its scope with 'bitrise app quarantined-tests update qt-existing'", err.Error())
+	assert.EqualError(t, err, "the test is already quarantined as qt-existing; to change its scope, run 'bitrise app quarantined-tests update qt-existing --app my-app' with --branch, --target, --all-branches or --all-targets")
+}
+
+func TestQuarantinedTest_NotFound(t *testing.T) {
+	comment := "x"
+	tests := []struct {
+		name string
+		call func(svc *Service) error
+	}{
+		{name: "get", call: func(svc *Service) error {
+			_, err := svc.GetQuarantinedTest(context.Background(), "my-app", "qt-missing")
+			return err
+		}},
+		{name: "update", call: func(svc *Service) error {
+			_, err := svc.UpdateQuarantinedTest(context.Background(), "my-app", "qt-missing", UpdateQuarantinedTestOptions{Comment: &comment})
+			return err
+		}},
+		{name: "remove", call: func(svc *Service) error {
+			return svc.RemoveQuarantinedTest(context.Background(), "my-app", "qt-missing")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error_msg":"Not Found"}`))
+			})
+
+			assert.EqualError(t, tt.call(NewService(newAPIClient(t, srv.URL))), `quarantined test "qt-missing" not found`)
+		})
+	}
 }
 
 // buildResultsJSON nests every test case under a Workflow-named suite that is
@@ -181,6 +211,24 @@ func TestAddQuarantinedTest_FromBuild(t *testing.T) {
 			assert.Equal(t, tt.wantBody, gotBody)
 		})
 	}
+}
+
+func TestAddQuarantinedTest_FromBuildFiltersClassNameOnServer(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gotQuery = r.URL.Query()
+			_, _ = w.Write([]byte(buildResultsJSON))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"qt-1","quarantined_from":{"source":"build"}}`))
+	})
+
+	_, err := NewService(newAPIClient(t, srv.URL)).AddQuarantinedTest(context.Background(), "my-app", AddQuarantinedTestOptions{TestCaseName: "testOK", ClassName: "SSOTests", BuildID: "b-1"})
+	require.NoError(t, err)
+	assert.Equal(t, "SSOTests", gotQuery.Get("class_name"))
+	assert.False(t, gotQuery.Has("name"), "the name is matched on the client")
 }
 
 func TestAddQuarantinedTest_FromBuildRefusesWithoutOneMatch(t *testing.T) {

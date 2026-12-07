@@ -119,6 +119,7 @@ func TestUpdateQuarantinedTest_SendsOnlySetKeys(t *testing.T) {
 	comment := "Tracked"
 	branches := []string{"main"}
 	var cleared []string
+	empty := []string{}
 
 	tests := []struct {
 		name string
@@ -126,8 +127,9 @@ func TestUpdateQuarantinedTest_SendsOnlySetKeys(t *testing.T) {
 		want string
 	}{
 		{name: "comment only", req: UpdateQuarantinedTestRequest{Comment: &comment}, want: `{"comment":"Tracked"}`},
-		{name: "branches only", req: UpdateQuarantinedTestRequest{Branches: &branches}, want: `{"filters":{"branches":["main"]}}`},
-		{name: "cleared targets", req: UpdateQuarantinedTestRequest{Targets: &cleared}, want: `{"filters":{"targets":null}}`},
+		{name: "branches only", req: UpdateQuarantinedTestRequest{Filters: UpdateQuarantinedTestFilters{Branches: &branches}}, want: `{"filters":{"branches":["main"]}}`},
+		{name: "cleared targets", req: UpdateQuarantinedTestRequest{Filters: UpdateQuarantinedTestFilters{Targets: &cleared}}, want: `{"filters":{"targets":null}}`},
+		{name: "branches and empty targets", req: UpdateQuarantinedTestRequest{Filters: UpdateQuarantinedTestFilters{Branches: &branches, Targets: &empty}}, want: `{"filters":{"branches":["main"],"targets":[]}}`},
 		{name: "nothing", req: UpdateQuarantinedTestRequest{}, want: `{}`},
 	}
 	for _, tt := range tests {

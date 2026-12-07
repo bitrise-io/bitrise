@@ -52,30 +52,18 @@ type CreateQuarantinedTestRequest struct {
 
 // UpdateQuarantinedTestRequest is the body of PATCH
 // /apps/{app-slug}/quarantined-tests/{id}. The API changes only the keys
-// sent, so a nil field is left out, and a filter set to a nil list is sent
-// as null, which clears it.
+// sent, so a nil field is left out, and a filter pointing to a nil list is
+// sent as null, which clears it.
 type UpdateQuarantinedTestRequest struct {
-	Comment  *string
-	Branches *[]string
-	Targets  *[]string
+	Comment *string                      `json:"comment,omitempty"`
+	Filters UpdateQuarantinedTestFilters `json:"filters,omitzero"`
 }
 
-func (r UpdateQuarantinedTestRequest) MarshalJSON() ([]byte, error) {
-	body := map[string]any{}
-	if r.Comment != nil {
-		body["comment"] = *r.Comment
-	}
-	filters := map[string]any{}
-	if r.Branches != nil {
-		filters["branches"] = *r.Branches
-	}
-	if r.Targets != nil {
-		filters["targets"] = *r.Targets
-	}
-	if len(filters) > 0 {
-		body["filters"] = filters
-	}
-	return json.Marshal(body)
+// UpdateQuarantinedTestFilters is the filters of an
+// UpdateQuarantinedTestRequest.
+type UpdateQuarantinedTestFilters struct {
+	Branches *[]string `json:"branches,omitempty"`
+	Targets  *[]string `json:"targets,omitempty"`
 }
 
 // AlreadyQuarantinedError is CreateQuarantinedTest's error when the test is

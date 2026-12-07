@@ -84,7 +84,7 @@ func printQuarantinedTestsTable(w io.Writer, tests []internalapp.QuarantinedTest
 // testPath identifies a test the way a test report nests it: suites
 // outermost first, then the test case as `build test-results` names it.
 func testPath(t internalapp.QuarantinedTest) string {
-	return strings.Join(append(append([]string{}, t.TestSuiteName...), internalbuild.TestCaseDisplayName(t.ClassName, t.TestCaseName)), " › ")
+	return strings.Join(append(append([]string{}, t.TestSuites...), internalbuild.TestCaseDisplayName(t.ClassName, t.Name)), " › ")
 }
 
 func filterText(values []string) string {

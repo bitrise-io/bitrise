@@ -14,13 +14,13 @@ import (
 func printQuarantinedTestText(w io.Writer, t internalapp.QuarantinedTest) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ID:           %s\n", t.ID)
-	fmt.Fprintf(&b, "Test case:    %s\n", t.TestCaseName)
-	fmt.Fprintf(&b, "Suites:       %s\n", strings.Join(t.TestSuiteName, " › "))
+	fmt.Fprintf(&b, "Test case:    %s\n", t.Name)
+	fmt.Fprintf(&b, "Suites:       %s\n", strings.Join(t.TestSuites, " › "))
 	if t.ClassName != "" {
 		fmt.Fprintf(&b, "Class:        %s\n", t.ClassName)
 	}
-	if t.TestCaseIdentifier != "" {
-		fmt.Fprintf(&b, "Identifier:   %s\n", t.TestCaseIdentifier)
+	if t.Identifier != "" {
+		fmt.Fprintf(&b, "Identifier:   %s\n", t.Identifier)
 	}
 	fmt.Fprintf(&b, "Branches:     %s\n", filterText(t.Filters.Branches))
 	fmt.Fprintf(&b, "Targets:      %s\n", filterText(t.Filters.Targets))

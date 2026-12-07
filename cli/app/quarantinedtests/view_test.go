@@ -44,8 +44,7 @@ func TestView_NotFound(t *testing.T) {
 
 	_, _, err := runCmd(t, NewViewCommand(), srv.URL, "missing")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "getting quarantined test failed")
-	assert.Contains(t, err.Error(), "404")
+	assert.EqualError(t, err, `getting quarantined test failed: quarantined test "missing" not found`)
 }
 
 func TestView_RequiresID(t *testing.T) {

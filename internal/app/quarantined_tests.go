@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -13,17 +14,19 @@ import (
 )
 
 // QuarantinedTest is a test the app's test steps exclude from their runs.
+// Name, ClassName, TestSuites and Identifier match internalbuild.TestCase, so
+// a test case from build test-results can be compared without renaming keys.
 type QuarantinedTest struct {
-	ID                 string            `json:"id" yaml:"id"`
-	TestCaseName       string            `json:"test_case_name" yaml:"test_case_name"`
-	TestCaseIdentifier string            `json:"test_case_identifier,omitempty" yaml:"test_case_identifier,omitempty"`
-	TestSuiteName      []string          `json:"test_suite_name" yaml:"test_suite_name"`
-	ClassName          string            `json:"class_name,omitempty" yaml:"class_name,omitempty"`
-	Comment            string            `json:"comment,omitempty" yaml:"comment,omitempty"`
-	QuarantinedAt      time.Time         `json:"quarantined_at" yaml:"quarantined_at"`
-	QuarantinedBy      string            `json:"quarantined_by,omitempty" yaml:"quarantined_by,omitempty"`
-	Filters            QuarantineFilters `json:"filters" yaml:"filters"`
-	QuarantinedFrom    QuarantineSource  `json:"quarantined_from" yaml:"quarantined_from"`
+	ID              string            `json:"id" yaml:"id"`
+	Name            string            `json:"name" yaml:"name"`
+	ClassName       string            `json:"class_name,omitempty" yaml:"class_name,omitempty"`
+	TestSuites      []string          `json:"test_suites" yaml:"test_suites"`
+	Identifier      string            `json:"identifier,omitempty" yaml:"identifier,omitempty"`
+	Comment         string            `json:"comment,omitempty" yaml:"comment,omitempty"`
+	QuarantinedAt   time.Time         `json:"quarantined_at" yaml:"quarantined_at"`
+	QuarantinedBy   string            `json:"quarantined_by,omitempty" yaml:"quarantined_by,omitempty"`
+	Filters         QuarantineFilters `json:"filters" yaml:"filters"`
+	QuarantinedFrom QuarantineSource  `json:"quarantined_from" yaml:"quarantined_from"`
 }
 
 // QuarantineFilters limits a quarantine to builds on matching branches and of
@@ -94,7 +97,7 @@ func (s *Service) ListQuarantinedTests(ctx context.Context, appSlug string) (Qua
 func (s *Service) GetQuarantinedTest(ctx context.Context, appSlug, id string) (QuarantinedTest, error) {
 	t, err := s.client.QuarantinedTest(ctx, appSlug, id)
 	if err != nil {
-		return QuarantinedTest{}, err
+		return QuarantinedTest{}, quarantinedTestNotFound(err, id)
 	}
 	return toQuarantinedTest(t), nil
 }
@@ -132,7 +135,7 @@ func (s *Service) AddQuarantinedTest(ctx context.Context, appSlug string, opts A
 	t, err := s.client.CreateQuarantinedTest(ctx, appSlug, req)
 	var conflict *bitriseapi.AlreadyQuarantinedError
 	if errors.As(err, &conflict) {
-		return QuarantinedTest{}, fmt.Errorf("the test is already quarantined as %s; change its scope with 'bitrise app quarantined-tests update %s'", conflict.Existing.ID, conflict.Existing.ID)
+		return QuarantinedTest{}, fmt.Errorf("the test is already quarantined as %s; to change its scope, run 'bitrise app quarantined-tests update %s --app %s' with --branch, --target, --all-branches or --all-targets", conflict.Existing.ID, conflict.Existing.ID, appSlug)
 	}
 	if err != nil {
 		return QuarantinedTest{}, err
@@ -143,25 +146,26 @@ func (s *Service) AddQuarantinedTest(ctx context.Context, appSlug string, opts A
 // UpdateQuarantinedTest changes the comment or filters of a quarantined test.
 func (s *Service) UpdateQuarantinedTest(ctx context.Context, appSlug, id string, opts UpdateQuarantinedTestOptions) (QuarantinedTest, error) {
 	t, err := s.client.UpdateQuarantinedTest(ctx, appSlug, id, bitriseapi.UpdateQuarantinedTestRequest{
-		Comment:  opts.Comment,
-		Branches: opts.Branches,
-		Targets:  opts.Targets,
+		Comment: opts.Comment,
+		Filters: bitriseapi.UpdateQuarantinedTestFilters{Branches: opts.Branches, Targets: opts.Targets},
 	})
 	if err != nil {
-		return QuarantinedTest{}, err
+		return QuarantinedTest{}, quarantinedTestNotFound(err, id)
 	}
 	return toQuarantinedTest(t), nil
 }
 
 // RemoveQuarantinedTest removes a test from quarantine.
 func (s *Service) RemoveQuarantinedTest(ctx context.Context, appSlug, id string) error {
-	return s.client.DeleteQuarantinedTest(ctx, appSlug, id)
+	return quarantinedTestNotFound(s.client.DeleteQuarantinedTest(ctx, appSlug, id), id)
 }
 
 // findTestCase returns the one test case of opts.BuildID that opts selects.
 // Identical cases, like a test the report lists once per device, count once.
 func (s *Service) findTestCase(ctx context.Context, appSlug string, opts AddQuarantinedTestOptions) (internalbuild.TestCase, error) {
-	res, err := internalbuild.NewService(s.client).TestResults(ctx, appSlug, opts.BuildID, internalbuild.TestResultsFilter{})
+	// The server matches the class name exactly, as testCaseMatches does. The
+	// name stays a client-side match, since it may be given as Class.name.
+	res, err := internalbuild.NewService(s.client).TestResults(ctx, appSlug, opts.BuildID, internalbuild.TestResultsFilter{ClassName: opts.ClassName})
 	if err != nil {
 		return internalbuild.TestCase{}, err
 	}
@@ -229,14 +233,14 @@ func testCaseMatches(tc internalbuild.TestCase, opts AddQuarantinedTestOptions) 
 
 func toQuarantinedTest(t bitriseapi.QuarantinedTest) QuarantinedTest {
 	return QuarantinedTest{
-		ID:                 t.ID,
-		TestCaseName:       t.TestCaseName,
-		TestCaseIdentifier: t.TestCaseIdentifier,
-		TestSuiteName:      nonNil(t.TestSuiteName),
-		ClassName:          t.ClassName,
-		Comment:            t.Comment,
-		QuarantinedAt:      t.QuarantinedAt.UTC(),
-		QuarantinedBy:      t.QuarantinedBy,
+		ID:            t.ID,
+		Name:          t.TestCaseName,
+		ClassName:     t.ClassName,
+		TestSuites:    nonNil(t.TestSuiteName),
+		Identifier:    t.TestCaseIdentifier,
+		Comment:       t.Comment,
+		QuarantinedAt: t.QuarantinedAt.UTC(),
+		QuarantinedBy: t.QuarantinedBy,
 		Filters: QuarantineFilters{
 			Branches: nonNil(t.Filters.Branches),
 			Targets:  nonNil(t.Filters.Targets),
@@ -247,6 +251,16 @@ func toQuarantinedTest(t bitriseapi.QuarantinedTest) QuarantinedTest {
 			Number: t.QuarantinedFrom.Number,
 		},
 	}
+}
+
+// quarantinedTestNotFound turns the API's 404 into an error naming the ID, as
+// build view does for a build.
+func quarantinedTestNotFound(err error, id string) error {
+	var apiErr *bitriseapi.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("quarantined test %q not found", id)
+	}
+	return err
 }
 
 // nonNil keeps an absent list as [] in JSON and YAML output, so a script can
