@@ -1183,8 +1183,8 @@ func TestService_TestResults_RejectsInvalidFilters(t *testing.T) {
 		{TestResultsFilter{SortBy: "size"}, `unknown sort field "size" (expected: duration, name, status)`},
 		{TestResultsFilter{SortBy: "name", SortOrder: "up"}, `unknown sort order "up" (expected: asc, desc)`},
 		{TestResultsFilter{SortOrder: "desc"}, "a sort order needs a sort field"},
-		{TestResultsFilter{Limit: -1}, "limit must be between 1 and 1000"},
-		{TestResultsFilter{Limit: 1001}, "limit must be between 1 and 1000"},
+		{TestResultsFilter{Limit: -1}, "limit must be between 0 (all) and 1000"},
+		{TestResultsFilter{Limit: 1001}, "limit must be between 0 (all) and 1000"},
 	}
 	for _, tt := range tests {
 		_, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
@@ -1235,6 +1235,29 @@ func TestService_TestResults_RequiresSlugs(t *testing.T) {
 	assert.Error(t, err)
 	_, err = svc.TestResults(context.Background(), "a", "", TestResultsFilter{})
 	assert.Error(t, err)
+}
+
+func TestService_TestResults_NameFilterKeepsSuitesSorted(t *testing.T) {
+	// Sorted by duration as the server sorts it, before the name filter: each
+	// suite by its fastest test case, the matching ones or not.
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"test_suites": [
+  {"name": "P", "test_cases": [{"name": "match1", "status": "passed", "duration_in_ms": 400}], "test_suites": [
+    {"name": "N1", "test_cases": [{"name": "other", "status": "passed", "duration_in_ms": 5}, {"name": "match2", "status": "passed", "duration_in_ms": 300}], "test_suites": []},
+    {"name": "N2", "test_cases": [{"name": "match3", "status": "passed", "duration_in_ms": 200}], "test_suites": []}
+  ]},
+  {"name": "Q", "test_cases": [{"name": "match4", "status": "passed", "duration_in_ms": 100}], "test_suites": []}
+]}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "match", SortBy: "duration"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Q/match4", "P/match1", "N2/match3", "N1/match2"}, testCasePaths(got.TestSuites))
+
+	got, err = svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "match", SortBy: "duration", Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Q/match4", "N2/match3"}, testCasePaths(got.TestSuites))
 }
 
 func TestService_TestCases(t *testing.T) {

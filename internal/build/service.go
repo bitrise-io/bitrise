@@ -258,7 +258,7 @@ const MaxTestResultsLimit = 1000
 // must match. Statuses matches any of the listed statuses. Suite is the exact
 // name of a suite at any depth, and keeps that suite's whole subtree.
 // ClassName is an exact class name. Name is a case-insensitive substring of a
-// test case's name or class name. SortBy sorts the suites at every level and
+// test case's name as listed (TestCaseDisplayName). SortBy sorts the suites at every level and
 // the test cases within each suite, and SortOrder, which needs SortBy, sets
 // its direction. Limit keeps the first test cases of the whole build in that
 // order, or in report order without SortBy.
@@ -704,6 +704,9 @@ func (s *Service) TestResults(ctx context.Context, appSlug, buildSlug string, f 
 		return TestResultsResult{}, testResultsError(err, buildSlug)
 	}
 	suites := testSuitesFromAPI(resp.TestSuites, strings.ToLower(f.Name))
+	if f.Name != "" && f.SortBy != "" {
+		sortTestSuites(suites, f)
+	}
 	if f.Name != "" && f.Limit > 0 {
 		suites = limitTestCases(suites, f)
 	}
@@ -764,7 +767,7 @@ func (s *Service) checkTestResultsRequest(appSlug, buildSlug string, f TestResul
 		}
 	}
 	if f.Limit < 0 || f.Limit > MaxTestResultsLimit {
-		return fmt.Errorf("limit must be between 1 and %d", MaxTestResultsLimit)
+		return fmt.Errorf("limit must be between 0 (all) and %d", MaxTestResultsLimit)
 	}
 	return nil
 }
@@ -1008,11 +1011,7 @@ func limitTestCases(suites []TestSuite, f TestResultsFilter) []TestSuite {
 
 	if f.SortBy != "" {
 		slices.SortStableFunc(ranked, func(a, b *TestCase) int {
-			order := compareTestCases(*a, *b, f.SortBy)
-			if f.SortOrder == "desc" {
-				return -order
-			}
-			return order
+			return orderTestCases(*a, *b, f)
 		})
 	}
 	kept := map[*TestCase]bool{}
@@ -1020,6 +1019,53 @@ func limitTestCases(suites []TestSuite, f TestResultsFilter) []TestSuite {
 		kept[tc] = true
 	}
 	return keepTestCases(suites, kept)
+}
+
+// sortTestSuites orders the suites at every level by their first test case, as
+// the server does. The server sorts before the name filter, which runs on the
+// client and can change which test case comes first. Suites without test cases
+// go last. It returns the first test case of suites.
+func sortTestSuites(suites []TestSuite, f TestResultsFilter) *TestCase {
+	type keyedSuite struct {
+		suite TestSuite
+		first *TestCase
+	}
+	keyed := make([]keyedSuite, len(suites))
+	for i := range suites {
+		first := sortTestSuites(suites[i].TestSuites, f)
+		// A suite's own test cases are already sorted; on a tie the server
+		// takes the suite's own over its nested suites'.
+		if len(suites[i].TestCases) > 0 && (first == nil || orderTestCases(suites[i].TestCases[0], *first, f) <= 0) {
+			first = &suites[i].TestCases[0]
+		}
+		keyed[i] = keyedSuite{suite: suites[i], first: first}
+	}
+	slices.SortStableFunc(keyed, func(a, b keyedSuite) int {
+		switch {
+		case a.first == nil && b.first == nil:
+			return 0
+		case a.first == nil:
+			return 1
+		case b.first == nil:
+			return -1
+		}
+		return orderTestCases(*a.first, *b.first, f)
+	})
+	for i, k := range keyed {
+		suites[i] = k.suite
+	}
+	if len(keyed) == 0 {
+		return nil
+	}
+	return keyed[0].first
+}
+
+func orderTestCases(a, b TestCase, f TestResultsFilter) int {
+	order := compareTestCases(a, b, f.SortBy)
+	if f.SortOrder == "desc" {
+		return -order
+	}
+	return order
 }
 
 func compareTestCases(a, b TestCase, sortBy string) int {
