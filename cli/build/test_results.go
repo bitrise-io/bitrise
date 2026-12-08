@@ -224,19 +224,20 @@ func writeTestCase(b *strings.Builder, s style.Styles, tc internalbuild.TestCase
 		fmt.Fprintf(b, "  %s", s.Dim.Render("identifier: "+tc.Identifier))
 	}
 	b.WriteString("\n")
+	var caseMsg string
 	if msg := strings.TrimSpace(tc.Message); msg != "" && (tc.Status == "failed" || tc.Status == "error") {
+		caseMsg = msg
 		for _, line := range strings.Split(msg, "\n") {
 			fmt.Fprintf(b, "%s  %s\n", indent, line)
 		}
 	}
-	if len(tc.Runs) > 1 {
-		for i, run := range tc.Runs {
-			msg := strings.TrimSpace(run.Message)
-			if msg == "" || (run.Status != "failed" && run.Status != "error") {
-				continue
-			}
-			fmt.Fprintf(b, "%s  %s %s\n", indent, s.Dim.Render(fmt.Sprintf("run %d %s:", i+1, run.Status)), strings.ReplaceAll(msg, "\n", "\n"+indent+"  "))
+	for i, run := range tc.Runs {
+		msg := strings.TrimSpace(run.Message)
+		// The run that failed the test case usually carries the same message.
+		if msg == "" || msg == caseMsg || (run.Status != "failed" && run.Status != "error") {
+			continue
 		}
+		fmt.Fprintf(b, "%s  %s %s\n", indent, s.Dim.Render(fmt.Sprintf("run %d %s:", i+1, run.Status)), strings.ReplaceAll(msg, "\n", "\n"+indent+"  "))
 	}
 }
 

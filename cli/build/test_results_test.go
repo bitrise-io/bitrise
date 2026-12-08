@@ -213,6 +213,51 @@ func TestTestResultsCmd_FlatWithoutFilters(t *testing.T) {
 	assert.Equal(t, "No test cases match the filters.\n", out.String())
 }
 
+func TestTestResultsCmd_SingleRunMessages(t *testing.T) {
+	const flakyCase = `{"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true,
+  "runs": [{"status": "failed", "message": "timeout", "duration_in_ms": 900}], "suite_path": ["LoginTests"]}`
+	const failedCase = `{"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "boom", "duration_in_ms": 1100,
+  "runs": [{"status": "failed", "message": "boom", "duration_in_ms": 1100}], "suite_path": ["LoginTests"]}`
+	tree := `{"test_suites": [{"name": "LoginTests", "test_count": 2, "failure_count": 1, "duration_in_ms": 2400,
+  "test_cases": [` + flakyCase + `, ` + failedCase + `], "test_suites": []}]}`
+	flat := `{"test_cases": [` + flakyCase + `, ` + failedCase + `]}`
+
+	tests := []struct {
+		name string
+		args []string
+		body string
+		want string
+	}{
+		{"tree", nil, tree, `LoginTests  2 tests, 1 failed, 0 errors, 0 skipped, 2.4s
+  passed   LoginTests.testRetry  1.3s  flaky
+    run 1 failed: timeout
+  failed   LoginTests.testWrongPassword  1.1s
+    boom
+
+Total: 2 tests, 1 failed, 0 errors, 0 skipped, 2.4s
+`},
+		{"flat", []string{"--flat"}, flat, `passed   LoginTests.testRetry  1.3s  flaky  in: LoginTests
+  run 1 failed: timeout
+failed   LoginTests.testWrongPassword  1.1s  in: LoginTests
+  boom
+
+2 test cases.
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			cmd, out := newTestTestResultsCmd(t, srv.URL)
+			cmd.SetArgs(append([]string{"build-1", "--app", "my-app"}, tt.args...))
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, tt.want, out.String())
+		})
+	}
+}
+
 func TestTestResultsCmd_FlatJSON(t *testing.T) {
 	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(testCasesJSON))
