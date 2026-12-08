@@ -145,7 +145,7 @@ func (m *defaultLogger) PrintBitriseStartedEvent(plan models.WorkflowRunPlan) {
 		})
 	} else {
 		m.Print()
-		m.Printf("Invocation started at %s", colorstring.Cyan("%s", m.opts.TimeProvider().Format(consoleTimeLayout)))
+		m.Printf("Invocation started at %s", colorstring.Cyan("%s", m.opts.TimeProvider().Format(time.RFC3339)))
 		m.Printf("Bitrise CLI version: %s", colorstring.Cyan("%s", plan.Version))
 		m.Print()
 		m.Infof("Run modes:")
