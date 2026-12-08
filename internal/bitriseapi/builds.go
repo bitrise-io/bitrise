@@ -2,6 +2,7 @@ package bitriseapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -352,24 +353,206 @@ func (c *Client) BuildLogSummary(ctx context.Context, appSlug, buildSlug string,
 	return get[BuildLogSummary](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/log/summary", params)
 }
 
+// BuildStepLog fetches the log of one step run, identified by the UUID the
+// log summary lists it with, and writes it to w. Step logs are served only
+// from the archive: until the build's log is archived
+// (BuildLogSummary.IsLogArchived), and for a step that logged nothing, nothing
+// is written.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/log/steps/{step-uuid}.
+func (c *Client) BuildStepLog(ctx context.Context, appSlug, buildSlug, stepUUID string, w io.Writer) error {
+	resp, err := get[struct {
+		ExpiringRawLogURL string `json:"expiring_raw_log_url"`
+	}](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/log/steps/"+url.PathEscape(stepUUID), nil)
+	if err != nil {
+		return err
+	}
+	if resp.ExpiringRawLogURL == "" {
+		return nil
+	}
+	body, err := c.openRawLog(ctx, resp.ExpiringRawLogURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	// The archived step log is a JSON array of the step's log messages,
+	// decoded one at a time so a long log is never held whole.
+	dec := json.NewDecoder(body)
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("decode step log: %w", err)
+	}
+	if tok != json.Delim('[') {
+		return fmt.Errorf("decode step log: expected a JSON array, got %v", tok)
+	}
+	for dec.More() {
+		var m struct {
+			Message string `json:"message"`
+		}
+		if err := dec.Decode(&m); err != nil {
+			return fmt.Errorf("decode step log: %w", err)
+		}
+		if _, err := io.WriteString(w, m.Message); err != nil {
+			return fmt.Errorf("write step log: %w", err)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("decode step log: %w", err)
+	}
+	if tok, err := dec.Token(); err == nil {
+		return fmt.Errorf("decode step log: unexpected %v after the JSON array", tok)
+	} else if err != io.EOF {
+		return fmt.Errorf("decode step log: %w", err)
+	}
+	return nil
+}
+
+// BuildTestResults is the response of
+// GET /apps/{app-slug}/builds/{build-slug}/test-results.
+type BuildTestResults struct {
+	TestSuites []TestSuite `json:"test_suites"`
+}
+
+// TestSuite is one test suite of a build's test report. Suites nest.
+type TestSuite struct {
+	Name         string      `json:"name"`
+	TestCount    int         `json:"test_count"`
+	FailureCount int         `json:"failure_count"`
+	ErrorCount   int         `json:"error_count"`
+	SkippedCount int         `json:"skipped_count"`
+	DurationInMS int64       `json:"duration_in_ms"`
+	TestCases    []TestCase  `json:"test_cases"`
+	TestSuites   []TestSuite `json:"test_suites"`
+}
+
+// TestCase is one test case of a suite. Status is passed, failed, skipped or
+// error. Runs lists the individual attempts when the test was retried.
+// TestSuites names the suites the test case originally belonged to, which can
+// differ from where the report nests it.
+type TestCase struct {
+	Name         string         `json:"name"`
+	ClassName    string         `json:"class_name"`
+	Status       string         `json:"status"`
+	Message      string         `json:"message"`
+	DurationInMS int64          `json:"duration_in_ms"`
+	Flaky        bool           `json:"flaky"`
+	Runs         []TestRun      `json:"runs"`
+	TestSuites   []string       `json:"test_suites"`
+	Properties   []TestProperty `json:"properties"`
+}
+
+// TestProperty is a key/value pair a test report attaches to a test case.
+type TestProperty struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// TestRun is one attempt of a retried test case.
+type TestRun struct {
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	Message      string `json:"message"`
+	DurationInMS int64  `json:"duration_in_ms"`
+}
+
+// TestResultsQuery narrows, sorts and limits the test cases of
+// BuildTestResults and BuildTestCases. Zero fields are not sent. Suite and
+// ClassName are exact names. SortOrder is only valid with SortBy. Limit keeps
+// the first test cases of the whole build in sort order, or in report order
+// without SortBy.
+type TestResultsQuery struct {
+	Statuses  []string
+	Suite     string
+	ClassName string
+	Flaky     *bool
+	SortBy    string
+	SortOrder string
+	Limit     int
+}
+
+// BuildTestResults fetches the test report of a finished build. With any
+// filter or limit, the server drops the suites left without test cases, and
+// keeps the counts of the rest as reported. SortBy orders the suites at every
+// level by their first test case, and the test cases within each suite.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-results.
+func (c *Client) BuildTestResults(ctx context.Context, appSlug, buildSlug string, q TestResultsQuery) (BuildTestResults, error) {
+	return get[BuildTestResults](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/test-results", q.params())
+}
+
+// BuildTestCases is the response of
+// GET /apps/{app-slug}/builds/{build-slug}/test-cases.
+type BuildTestCases struct {
+	TestCases []FlatTestCase `json:"test_cases"`
+}
+
+// FlatTestCase is a test case of BuildTestCases. SuitePath names the suites
+// the report nests it in, outermost first.
+type FlatTestCase struct {
+	TestCase
+	SuitePath []string `json:"suite_path"`
+}
+
+// BuildTestCases fetches the test cases of a finished build as one list,
+// sorted and limited across all suites.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-cases.
+func (c *Client) BuildTestCases(ctx context.Context, appSlug, buildSlug string, q TestResultsQuery) (BuildTestCases, error) {
+	return get[BuildTestCases](ctx, c, "/apps/"+url.PathEscape(appSlug)+"/builds/"+url.PathEscape(buildSlug)+"/test-cases", q.params())
+}
+
+func (q TestResultsQuery) params() url.Values {
+	params := url.Values{}
+	for _, st := range q.Statuses {
+		params.Add("status", st)
+	}
+	if q.Suite != "" {
+		params.Set("suite", q.Suite)
+	}
+	if q.ClassName != "" {
+		params.Set("class_name", q.ClassName)
+	}
+	if q.Flaky != nil {
+		params.Set("flaky", strconv.FormatBool(*q.Flaky))
+	}
+	if q.SortBy != "" {
+		params.Set("sort_by", q.SortBy)
+	}
+	if q.SortOrder != "" {
+		params.Set("sort_order", q.SortOrder)
+	}
+	if q.Limit > 0 {
+		params.Set("limit", strconv.Itoa(q.Limit))
+	}
+	return params
+}
+
 // streamRawLog GETs rawURL and copies the body to w. rawURL is expected to
 // be a presigned URL from BuildLogResponse.ExpiringRawLogURL — no auth
 // header is sent to it.
 func (c *Client) streamRawLog(ctx context.Context, rawURL string, w io.Writer) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	body, err := c.openRawLog(ctx, rawURL)
 	if err != nil {
-		return fmt.Errorf("build log URL request: %w", err)
+		return err
 	}
-	resp, err := c.streamHTTPClient().Do(req)
-	if err != nil {
-		return fmt.Errorf("fetch raw log: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("fetch raw log: HTTP %d", resp.StatusCode)
-	}
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	defer func() { _ = body.Close() }()
+	if _, err := io.Copy(w, body); err != nil {
 		return fmt.Errorf("stream raw log: %w", err)
 	}
 	return nil
+}
+
+// openRawLog GETs the presigned rawURL, without an auth header, and returns
+// the response body.
+func (c *Client) openRawLog(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build log URL request: %w", err)
+	}
+	resp, err := c.streamHTTPClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch raw log: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("fetch raw log: HTTP %d", resp.StatusCode)
+	}
+	return resp.Body, nil
 }

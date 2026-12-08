@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -401,7 +404,9 @@ func TestService_Log_Streams(t *testing.T) {
 	svc := NewService(newAPIClient(t, srv.URL))
 
 	var buf bytes.Buffer
-	require.NoError(t, svc.Log(context.Background(), "my-app", "b-1", &buf))
+	complete, err := svc.Log(context.Background(), "my-app", "b-1", &buf)
+	require.NoError(t, err)
+	assert.True(t, complete)
 	assert.Contains(t, buf.String(), "LOG OUTPUT")
 }
 
@@ -409,8 +414,10 @@ func TestService_Log_RequiresSlugs(t *testing.T) {
 	srv := newFakeServer(t, func(http.ResponseWriter, *http.Request) {})
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	assert.Error(t, svc.Log(context.Background(), "", "b", io.Discard))
-	assert.Error(t, svc.Log(context.Background(), "a", "", io.Discard))
+	_, err := svc.Log(context.Background(), "", "b", io.Discard)
+	assert.Error(t, err)
+	_, err = svc.Log(context.Background(), "a", "", io.Discard)
+	assert.Error(t, err)
 }
 
 func TestService_Steps_FlattensWorkflowsInOrder(t *testing.T) {
@@ -421,7 +428,7 @@ func TestService_Steps_FlattensWorkflowsInOrder(t *testing.T) {
 	})
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "")
+	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "/apps/my-app/builds/b-1/log/summary", gotPath)
 	require.Len(t, got.Items, 3)
@@ -450,6 +457,11 @@ func TestService_Steps_SendsFilters(t *testing.T) {
 	var gotQuery url.Values
 	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.Query()
+		if id := gotQuery.Get("step_id"); id != "" {
+			// A step to find, or Steps would look the step ID up again.
+			_, _ = fmt.Fprintf(w, `{"is_log_archived": true, "execution": {"workflows": [{"workflow_id": "primary", "steps": [{"uuid": "s-1", "step_id": %q, "status": "success"}]}]}}`, id)
+			return
+		}
 		_, _ = w.Write([]byte(`{"is_log_archived": true, "execution": {"workflows": []}}`))
 	})
 	svc := NewService(newAPIClient(t, srv.URL))
@@ -465,7 +477,7 @@ func TestService_Steps_SendsFilters(t *testing.T) {
 		{"skipped", "script", url.Values{"status": {"skipped"}, "step_id": {"script"}}},
 	}
 	for _, tt := range tests {
-		got, err := svc.Steps(context.Background(), "my-app", "b-1", tt.status, tt.stepID)
+		got, err := svc.Steps(context.Background(), "my-app", "b-1", tt.status, tt.stepID, nil)
 		require.NoError(t, err)
 		assert.Equal(t, tt.want, gotQuery, "status %q, step ID %q", tt.status, tt.stepID)
 		assert.NotNil(t, got.Items, "an empty result must render as [] not null")
@@ -481,7 +493,7 @@ func TestService_Steps_IncompleteWhileLogNotArchived(t *testing.T) {
 	})
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "")
+	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "", nil)
 	require.NoError(t, err)
 	assert.False(t, got.Complete)
 	require.Len(t, got.Items, 2)
@@ -492,9 +504,9 @@ func TestService_Steps_IncompleteWhileLogNotArchived(t *testing.T) {
 func TestService_Steps_RequiresSlugs(t *testing.T) {
 	svc := NewService(newAPIClient(t, "https://unused.test"))
 
-	_, err := svc.Steps(context.Background(), "", "b-1", "", "")
+	_, err := svc.Steps(context.Background(), "", "b-1", "", "", nil)
 	require.EqualError(t, err, "app ID is required")
-	_, err = svc.Steps(context.Background(), "my-app", "", "", "")
+	_, err = svc.Steps(context.Background(), "my-app", "", "", "", nil)
 	require.EqualError(t, err, "build ID is required")
 }
 
@@ -505,7 +517,7 @@ func TestService_Steps_NotFound(t *testing.T) {
 	})
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	_, err := svc.Steps(context.Background(), "my-app", "missing", "", "")
+	_, err := svc.Steps(context.Background(), "my-app", "missing", "", "", nil)
 	require.EqualError(t, err, `build "missing" not found`)
 }
 
@@ -513,7 +525,7 @@ func TestService_Steps_NoSummaryYetForRunningBuild(t *testing.T) {
 	srv := newSummaryNotFoundServer(t, http.StatusOK, `{"data":{"slug":"b-1","status":0}}`)
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "")
+	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "", nil)
 	require.NoError(t, err)
 	assert.False(t, got.Complete)
 	assert.NotNil(t, got.Items)
@@ -525,7 +537,7 @@ func TestService_Steps_NoSummaryForAbortedBuild(t *testing.T) {
 		srv := newSummaryNotFoundServer(t, http.StatusOK, fmt.Sprintf(`{"data":{"slug":"b-1","status":%d}}`, status))
 		svc := NewService(newAPIClient(t, srv.URL))
 
-		got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "")
+		got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "", nil)
 		require.NoError(t, err, "status %d", status)
 		assert.True(t, got.Complete, "a build aborted before any step ran has its final, empty list")
 		assert.NotNil(t, got.Items)
@@ -537,7 +549,7 @@ func TestService_Steps_NoSummaryForFinishedBuild(t *testing.T) {
 	srv := newSummaryNotFoundServer(t, http.StatusOK, `{"data":{"slug":"b-1","status":2}}`)
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	_, err := svc.Steps(context.Background(), "my-app", "b-1", "", "")
+	_, err := svc.Steps(context.Background(), "my-app", "b-1", "", "", nil)
 	require.EqualError(t, err, `build "b-1" has no step summary`)
 }
 
@@ -545,14 +557,14 @@ func TestService_Steps_NoSummaryAndBuildLookupFails(t *testing.T) {
 	srv := newSummaryNotFoundServer(t, http.StatusInternalServerError, `{"message":"boom"}`)
 	svc := NewService(newAPIClient(t, srv.URL))
 
-	_, err := svc.Steps(context.Background(), "my-app", "b-1", "", "")
+	_, err := svc.Steps(context.Background(), "my-app", "b-1", "", "", nil)
 	require.ErrorContains(t, err, `no step summary for build "b-1", and looking up the build failed`)
 }
 
 func TestService_Steps_RejectsUnknownStatus(t *testing.T) {
 	svc := NewService(newAPIClient(t, "https://unused.test"))
 
-	_, err := svc.Steps(context.Background(), "my-app", "b-1", "aborted-with-success", "")
+	_, err := svc.Steps(context.Background(), "my-app", "b-1", "aborted-with-success", "", nil)
 	require.ErrorContains(t, err, `unknown step status "aborted-with-success" (expected: not_started, started, success`)
 }
 
@@ -598,6 +610,290 @@ func TestStepsResult_JSONShape(t *testing.T) {
 	assert.Contains(t, string(y), "started_at:")
 	assert.Contains(t, string(y), "code: 0")
 	assert.Contains(t, string(y), "complete: true")
+}
+
+func TestService_StepLogs_FetchesLogOfEachMatchingStep(t *testing.T) {
+	srv := newStepLogsServer(t)
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.StepLogs(context.Background(), "my-app", "b-1", "failed", "", nil, 0)
+	require.NoError(t, err)
+	assert.True(t, got.Complete)
+	require.Len(t, got.Items, 1)
+	assert.Equal(t, "s-2", got.Items[0].ID)
+	assert.Equal(t, "primary", got.Items[0].Workflow)
+	assert.Equal(t, "s-2 one\ns-2 two\ns-2 three\n", got.Items[0].Log)
+}
+
+func TestService_StepLogs_FiltersByStepIDAndStatus(t *testing.T) {
+	srv := newStepLogsServer(t)
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.StepLogs(context.Background(), "my-app", "b-1", "", "", []string{"s-3", "s-1"}, 0)
+	require.NoError(t, err)
+	require.Len(t, got.Items, 2)
+	assert.Equal(t, "s-1", got.Items[0].ID, "steps keep execution order, not the order of the IDs")
+	assert.Equal(t, "s-3", got.Items[1].ID)
+	assert.Empty(t, got.Items[1].Log, "a step that logged nothing has an empty log")
+
+	got, err = svc.StepLogs(context.Background(), "my-app", "b-1", "failed", "", []string{"s-1"}, 0)
+	require.NoError(t, err)
+	assert.Empty(t, got.Items)
+	assert.NotNil(t, got.Items, "an empty result must render as [] not null")
+}
+
+func TestService_StepLogs_StepIDFilter(t *testing.T) {
+	var gotQuery url.Values
+	steps := newStepLogsServer(t)
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/log/summary") {
+			gotQuery = r.URL.Query()
+		}
+		steps.Config.Handler.ServeHTTP(w, r)
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	_, err := svc.StepLogs(context.Background(), "my-app", "b-1", "", "script", nil, 0)
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"step_id": {"script"}}, gotQuery, "without step run UUIDs the server filters")
+
+	got, err := svc.StepLogs(context.Background(), "my-app", "b-1", "", "script", []string{"s-1"}, 0)
+	require.NoError(t, err, "s-1 is git-clone: the server must not drop it, or it would look missing")
+	assert.Empty(t, gotQuery)
+	assert.Empty(t, got.Items)
+}
+
+func TestService_Steps_UnknownStepID(t *testing.T) {
+	var queries []url.Values
+	steps := newStepLogsServer(t)
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query())
+		steps.Config.Handler.ServeHTTP(w, r)
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	_, err := svc.Steps(context.Background(), "my-app", "b-1", "", "xcode-tests", nil)
+	require.EqualError(t, err, `step "xcode-tests" not found in build "b-1"`)
+	assert.Len(t, queries, 1, "without a status filter the first summary already proves the step ID wrong")
+
+	queries = nil
+	_, err = svc.Steps(context.Background(), "my-app", "b-1", "failed", "xcode-tests", nil)
+	require.EqualError(t, err, `step "xcode-tests" not found in build "b-1"`)
+
+	queries = nil
+	got, err := svc.Steps(context.Background(), "my-app", "b-1", "success", "script", nil)
+	require.NoError(t, err, "script ran, with another status")
+	assert.Empty(t, got.Items)
+	assert.Equal(t, []url.Values{{"status": {"success"}, "step_id": {"script"}}, {"step_id": {"script"}}}, queries)
+}
+
+func TestService_Steps_UnknownStepIDBeforeArchive(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"is_log_archived": false, "execution": {"workflows": []}}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.Steps(context.Background(), "my-app", "b-1", "", "xcode-test", nil)
+	require.NoError(t, err, "the step may not have started yet")
+	assert.False(t, got.Complete)
+	assert.Empty(t, got.Items)
+}
+
+func TestService_StepLog(t *testing.T) {
+	srv := newStepLogsServer(t)
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	var full bytes.Buffer
+	require.NoError(t, svc.StepLog(context.Background(), "my-app", "b-1", "s-2", 0, &full))
+	assert.Equal(t, "s-2 one\ns-2 two\ns-2 three\n", full.String())
+
+	var tail bytes.Buffer
+	require.NoError(t, svc.StepLog(context.Background(), "my-app", "b-1", "s-2", 1, &tail))
+	assert.Equal(t, "s-2 three\n", tail.String())
+
+	var empty bytes.Buffer
+	require.NoError(t, svc.StepLog(context.Background(), "my-app", "b-1", "s-3", 0, &empty))
+	assert.Empty(t, empty.String(), "a step that logged nothing writes nothing")
+
+	require.Error(t, svc.StepLog(context.Background(), "my-app", "b-1", "s-2", -1, io.Discard))
+}
+
+func TestService_StepLogs_Tail(t *testing.T) {
+	srv := newStepLogsServer(t)
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.StepLogs(context.Background(), "my-app", "b-1", "", "", []string{"s-2"}, 2)
+	require.NoError(t, err)
+	require.Len(t, got.Items, 1)
+	assert.Equal(t, "s-2 two\ns-2 three\n", got.Items[0].Log)
+
+	_, err = svc.StepLogs(context.Background(), "my-app", "b-1", "", "", nil, -1)
+	require.Error(t, err)
+}
+
+func TestService_StepLogs_UnknownStepID(t *testing.T) {
+	srv := newStepLogsServer(t)
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	_, err := svc.StepLogs(context.Background(), "my-app", "b-1", "", "", []string{"s-2", "nope"}, 0)
+	require.EqualError(t, err, `step "nope" not found in build "b-1"`)
+}
+
+func TestService_StepLogs_NoLogsUntilArchived(t *testing.T) {
+	var stepLogCalls atomic.Int32
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/log/steps/") {
+			stepLogCalls.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"is_log_archived": false, "execution": {"workflows": [{"workflow_id": "primary", "steps": [
+  {"uuid": "s-1", "step_id": "script", "status": "started", "started_at": "2026-10-20T11:56:50Z"}
+]}]}}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.StepLogs(context.Background(), "my-app", "b-1", "", "", []string{"s-1", "not-started-yet"}, 0)
+	require.NoError(t, err)
+	assert.False(t, got.Complete)
+	require.Len(t, got.Items, 1)
+	assert.Empty(t, got.Items[0].Log)
+	assert.Zero(t, stepLogCalls.Load(), "step logs are served only from the archive")
+}
+
+func TestService_WaitForLogArchive(t *testing.T) {
+	var calls atomic.Int32
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		archived := calls.Add(1) >= 3
+		_, _ = fmt.Fprintf(w, `{"is_log_archived": %t}`, archived)
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	var waiting int
+	require.NoError(t, svc.WaitForLogArchive(context.Background(), "my-app", "b-1", time.Millisecond, func() { waiting++ }))
+	assert.Equal(t, int32(3), calls.Load())
+	assert.Equal(t, 1, waiting, "waiting is called once, when the first poll finds the log not archived")
+}
+
+func TestService_WaitForLogArchive_AlreadyArchived(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"is_log_archived": true}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	require.NoError(t, svc.WaitForLogArchive(context.Background(), "my-app", "b-1", time.Hour, func() { t.Error("waiting must not be called") }))
+}
+
+func TestService_WaitForLogArchive_GivesUp(t *testing.T) {
+	timeout := logArchiveTimeout
+	logArchiveTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { logArchiveTimeout = timeout })
+
+	var calls atomic.Int32
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"is_log_archived": false}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	require.NoError(t, svc.WaitForLogArchive(context.Background(), "my-app", "b-1", time.Millisecond, nil))
+	assert.Greater(t, calls.Load(), int32(1))
+
+	start := time.Now()
+	require.NoError(t, svc.WaitForLogArchive(context.Background(), "my-app", "b-1", time.Hour, nil))
+	assert.Less(t, time.Since(start), 5*time.Second, "an interval longer than the timeout must not outlast it")
+}
+
+func TestService_WaitForLogArchive_SlowResponseGivesUp(t *testing.T) {
+	timeout := logArchiveTimeout
+	logArchiveTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { logArchiveTimeout = timeout })
+
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+			_, _ = w.Write([]byte(`{"is_log_archived": false}`))
+		}
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	start := time.Now()
+	require.NoError(t, svc.WaitForLogArchive(context.Background(), "my-app", "b-1", time.Millisecond, nil), "reaching the timeout mid-request is giving up, not an error")
+	assert.Less(t, time.Since(start), 5*time.Second, "a slow response must not outlast the timeout")
+}
+
+func TestService_WaitForLogArchive_CallerCancel(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"is_log_archived": false}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	err := svc.WaitForLogArchive(ctx, "my-app", "b-1", time.Hour, cancel)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestService_WaitForLogArchive_ReturnsWithoutSummary(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	require.NoError(t, svc.WaitForLogArchive(context.Background(), "my-app", "b-1", time.Hour, nil))
+}
+
+func TestService_LogText(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"is_archived":false,"log_chunks":[{"chunk":"one\ntwo\n","position":0},{"chunk":"three\n","position":1}]}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.LogText(context.Background(), "my-app", "b-1", 0)
+	require.NoError(t, err)
+	assert.Equal(t, LogResult{Log: "one\ntwo\nthree\n", Complete: false}, got)
+
+	got, err = svc.LogText(context.Background(), "my-app", "b-1", 2)
+	require.NoError(t, err)
+	assert.Equal(t, "two\nthree\n", got.Log)
+}
+
+func TestLogBuffer(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"a\nb\nc\n", 2, "b\nc\n"},
+		{"a\nb\nc", 2, "b\nc"},
+		{"a\nb\nc", 1, "c"},
+		{"a\nb\nc\n", 3, "a\nb\nc\n"},
+		{"a\nb\nc\n", 10, "a\nb\nc\n"},
+		{"a\nb\nc\n", 0, "a\nb\nc\n"},
+		{"a\n\n\n", 2, "\n\n"},
+		{"", 5, ""},
+	} {
+		// Every split point, since a line can span writes.
+		for i := range len(tt.in) + 1 {
+			buf := newLogBuffer(tt.n)
+			_, _ = io.WriteString(buf, tt.in[:i])
+			_, _ = io.WriteString(buf, tt.in[i:])
+			assert.Equal(t, tt.want, buf.String(), "newLogBuffer(%d) given %q split at %d", tt.n, tt.in, i)
+		}
+	}
+}
+
+func TestStepLogsResult_Shape(t *testing.T) {
+	res := StepLogsResult{Items: []StepLog{{Step: Step{ID: "s-2", Workflow: "primary", StepID: "script", Status: "failed"}, Log: "boom\n"}}, Complete: true}
+
+	b, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"complete":true,"items":[{"id":"s-2","workflow":"primary","step_id":"script","status":"failed","log":"boom\n"}]}`, string(b))
+
+	y, err := yaml.Marshal(res)
+	require.NoError(t, err)
+	assert.Contains(t, string(y), "- id: s-2\n")
+	assert.Contains(t, string(y), "step_id: script")
+	assert.Contains(t, string(y), "log: |")
 }
 
 func TestService_Abort_BodyAndResponse(t *testing.T) {
@@ -716,7 +1012,8 @@ func TestService_NilClientFails(t *testing.T) {
 	assert.Error(t, err)
 	_, err = svc.Trigger(context.Background(), TriggerRequest{AppSlug: "a"})
 	assert.Error(t, err)
-	assert.Error(t, svc.Log(context.Background(), "a", "b", io.Discard))
+	_, err = svc.Log(context.Background(), "a", "b", io.Discard)
+	assert.Error(t, err)
 	_, err = svc.Abort(context.Background(), AbortRequest{AppSlug: "a", BuildSlug: "b"})
 	assert.Error(t, err)
 }
@@ -752,6 +1049,302 @@ func TestParseStatusFilter(t *testing.T) {
 
 	_, err = parseStatusFilter("BOGUS")
 	assert.Error(t, err)
+}
+
+func TestService_TestResults_MapsTree(t *testing.T) {
+	var gotPath string
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(testResultsJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/b-1/test-results", gotPath)
+	require.Len(t, got.TestSuites, 2)
+
+	login := got.TestSuites[0]
+	assert.Equal(t, "LoginTests", login.Name)
+	assert.Equal(t, 4, login.TestCount)
+	assert.Equal(t, 1, login.FailureCount)
+	assert.Equal(t, int64(2800), login.DurationMS)
+	require.Len(t, login.TestCases, 3)
+	failed := login.TestCases[1]
+	assert.Equal(t, "testWrongPassword", failed.Name)
+	assert.Equal(t, "LoginTests", failed.ClassName)
+	assert.Equal(t, "failed", failed.Status)
+	assert.Equal(t, "expected error\nat line 12", failed.Message)
+	assert.Equal(t, []string{"AppTests", "LoginTests"}, failed.TestSuites)
+	assert.Equal(t, "LoginTests/testWrongPassword()", failed.Identifier)
+	assert.Empty(t, login.TestCases[0].Identifier, "a case without the test-identifier property has no identifier")
+	flaky := login.TestCases[2]
+	assert.True(t, flaky.Flaky)
+	assert.Equal(t, []TestRun{{Status: "failed", Message: "timeout", DurationMS: 900}, {Status: "passed", DurationMS: 400}}, flaky.Runs)
+
+	require.Len(t, login.TestSuites, 1)
+	assert.Equal(t, "SSO", login.TestSuites[0].Name)
+	require.Len(t, login.TestSuites[0].TestCases, 1)
+
+	empty := got.TestSuites[1]
+	assert.Equal(t, "Empty", empty.Name)
+	assert.NotNil(t, empty.TestCases, "an empty suite must render as [] not null")
+	assert.NotNil(t, empty.TestSuites)
+}
+
+func TestService_TestResults_SendsFilters(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(`{"test_suites": []}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+	flaky, notFlaky := true, false
+
+	tests := []struct {
+		name   string
+		filter TestResultsFilter
+		want   url.Values
+	}{
+		{"none", TestResultsFilter{}, url.Values{}},
+		{"statuses", TestResultsFilter{Statuses: []string{"failed", "error"}}, url.Values{"status": {"failed", "error"}}},
+		{"suite and class name", TestResultsFilter{Suite: "LoginTests", ClassName: "SSOTests"}, url.Values{"suite": {"LoginTests"}, "class_name": {"SSOTests"}}},
+		{"flaky", TestResultsFilter{Flaky: &flaky}, url.Values{"flaky": {"true"}}},
+		{"not flaky", TestResultsFilter{Flaky: &notFlaky}, url.Values{"flaky": {"false"}}},
+		{"sort", TestResultsFilter{SortBy: "duration", SortOrder: "desc"}, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}}},
+		{"limit", TestResultsFilter{Limit: 20}, url.Values{"limit": {"20"}}},
+		{"name is matched on the client", TestResultsFilter{Name: "sso"}, url.Values{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, gotQuery)
+			assert.NotNil(t, got.TestSuites, "an empty result must render as [] not null")
+		})
+	}
+}
+
+func TestService_TestResults_NameFilter(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(testResultsJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	tests := []struct {
+		name   string
+		filter TestResultsFilter
+		want   []string
+	}{
+		{"matches class name case-insensitively", TestResultsFilter{Name: "ssotests"}, []string{"SSO/testSAML"}},
+		{"matches name", TestResultsFilter{Name: "PASSWORD"}, []string{"LoginTests/testWrongPassword"}},
+		{"matches the name as listed", TestResultsFilter{Name: "SSOTests.testSAML"}, []string{"SSO/testSAML"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, testCasePaths(got.TestSuites))
+			for _, su := range got.TestSuites {
+				assert.NotEqual(t, "Empty", su.Name, "a name filter drops suites left without test cases")
+			}
+		})
+	}
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "saml"})
+	require.NoError(t, err)
+	require.Len(t, got.TestSuites, 1)
+	assert.Equal(t, "LoginTests", got.TestSuites[0].Name, "the parent of a matching suite stays as its container")
+	assert.Empty(t, got.TestSuites[0].TestCases)
+	assert.NotNil(t, got.TestSuites[0].TestCases)
+	assert.Equal(t, 4, got.TestSuites[0].TestCount, "counts stay the suite's reported totals")
+
+	got, err = svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "nothing-matches"})
+	require.NoError(t, err)
+	assert.Empty(t, got.TestSuites)
+	assert.NotNil(t, got.TestSuites, "an empty result must render as [] not null")
+}
+
+func TestService_TestResults_RejectsInvalidFilters(t *testing.T) {
+	svc := NewService(newAPIClient(t, "https://unused.test"))
+
+	tests := []struct {
+		filter TestResultsFilter
+		want   string
+	}{
+		{TestResultsFilter{Statuses: []string{"failure"}}, `unknown test status "failure" (expected: passed, failed, skipped, error)`},
+		{TestResultsFilter{SortBy: "size"}, `unknown sort field "size" (expected: duration, name, status)`},
+		{TestResultsFilter{SortBy: "name", SortOrder: "up"}, `unknown sort order "up" (expected: asc, desc)`},
+		{TestResultsFilter{SortOrder: "desc"}, "a sort order needs a sort field"},
+		{TestResultsFilter{Limit: -1}, "limit must be between 0 (all) and 1000"},
+		{TestResultsFilter{Limit: 1001}, "limit must be between 0 (all) and 1000"},
+		{TestResultsFilter{Name: "sso", Limit: 20}, "a limit with a name filter is only supported on the flat list of test cases"},
+	}
+	for _, tt := range tests {
+		_, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
+		require.EqualError(t, err, tt.want)
+	}
+}
+
+func TestService_TestResults_MapsAPIErrors(t *testing.T) {
+	tests := map[int]string{
+		http.StatusBadRequest: "Couldn't fetch test results for this build. Please try again later!",
+		http.StatusForbidden:  "Couldn't fetch test results for this build. Please try again later!",
+		http.StatusNotFound:   `build "b-1" not found`,
+		http.StatusBadGateway: "Couldn't fetch test results",
+	}
+	for code, want := range tests {
+		srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"message":"Couldn't fetch test results for this build. Please try again later!"}`))
+		})
+		_, err := NewService(newAPIClient(t, srv.URL)).TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), want, "status %d", code)
+	}
+}
+
+func TestService_TestResults_BadRequestReturnsServerMessage(t *testing.T) {
+	for _, msg := range []string{"Test results are available once the build has finished", "Invalid limit: must be an integer between 1 and 1000"} {
+		srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error_msg":"` + msg + `"}`))
+		})
+		_, err := NewService(newAPIClient(t, srv.URL)).TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+		require.EqualError(t, err, msg)
+	}
+}
+
+func TestService_TestResults_ForbiddenWithoutMessage(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	_, err := NewService(newAPIClient(t, srv.URL)).TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.EqualError(t, err, "the plan of the app's workspace does not include test reports")
+}
+
+func TestService_TestResults_RequiresSlugs(t *testing.T) {
+	svc := NewService(newAPIClient(t, "https://unused.test"))
+	_, err := svc.TestResults(context.Background(), "", "b", TestResultsFilter{})
+	assert.Error(t, err)
+	_, err = svc.TestResults(context.Background(), "a", "", TestResultsFilter{})
+	assert.Error(t, err)
+}
+
+func TestService_TestResults_NameFilterKeepsSuitesSorted(t *testing.T) {
+	// Sorted by duration as the server sorts it, before the name filter: each
+	// suite by its fastest test case, the matching ones or not.
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"test_suites": [
+  {"name": "P", "test_cases": [{"name": "match1", "status": "passed", "duration_in_ms": 400}], "test_suites": [
+    {"name": "N1", "test_cases": [{"name": "other", "status": "passed", "duration_in_ms": 5}, {"name": "match2", "status": "passed", "duration_in_ms": 300}], "test_suites": []},
+    {"name": "N2", "test_cases": [{"name": "match3", "status": "passed", "duration_in_ms": 200}], "test_suites": []}
+  ]},
+  {"name": "Q", "test_cases": [{"name": "match4", "status": "passed", "duration_in_ms": 100}], "test_suites": []}
+]}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "match", SortBy: "duration"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Q/match4", "P/match1", "N2/match3", "N1/match2"}, testCasePaths(got.TestSuites))
+}
+
+func TestService_TestCases(t *testing.T) {
+	var gotPath string
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{SortBy: "duration", SortOrder: "desc", Limit: 3})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/b-1/test-cases", gotPath)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}, "limit": {"3"}}, gotQuery)
+	require.Len(t, got.Items, 4, "the server applies the limit")
+	assert.Equal(t, FlatTestCase{
+		TestCase: TestCase{
+			Name: "testWrongPassword", ClassName: "LoginTests", TestSuites: []string{"AppTests", "LoginTests"}, Identifier: "LoginTests/testWrongPassword()",
+			Status: "failed", Message: "expected error", DurationMS: 1100,
+		},
+		SuitePath: []string{"LoginTests"},
+	}, got.Items[1])
+	assert.Equal(t, []string{"LoginTests", "SSO"}, got.Items[2].SuitePath)
+}
+
+func TestService_TestCases_NameFilterKeepsTheFirstMatches(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "logintests.", SortBy: "duration", SortOrder: "desc", Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}}, gotQuery, "the limit is applied after the name filter")
+	var names []string
+	for _, tc := range got.Items {
+		names = append(names, tc.Name)
+	}
+	assert.Equal(t, []string{"testRetry", "testWrongPassword"}, names)
+
+	got, err = svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "nothing-matches"})
+	require.NoError(t, err)
+	assert.NotNil(t, got.Items, "an empty result must render as [] not null")
+	assert.Empty(t, got.Items)
+}
+
+func TestService_TestCases_ChecksTheRequest(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	_, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{SortOrder: "desc"})
+	require.EqualError(t, err, "a sort order needs a sort field")
+	_, err = svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.EqualError(t, err, `build "b-1" not found`)
+}
+
+func TestTestCasesResult_JSONShape(t *testing.T) {
+	res := TestCasesResult{Items: []FlatTestCase{{
+		TestCase:  TestCase{Name: "c", ClassName: "K", Identifier: "K/c()", Status: "passed", DurationMS: 5},
+		SuitePath: []string{"P", "S"},
+	}}}
+	const want = `{"items":[{"name":"c","class_name":"K","identifier":"K/c()","status":"passed","duration_ms":5,"flaky":false,"suite_path":["P","S"]}]}`
+	b, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(b))
+
+	y, err := yaml.Marshal(res)
+	require.NoError(t, err)
+	assert.Equal(t, "items:\n- name: c\n  class_name: K\n  identifier: K/c()\n  status: passed\n  duration_ms: 5\n  flaky: false\n  suite_path:\n  - P\n  - S\n", string(y))
+}
+
+func TestTestResultsResult_JSONShape(t *testing.T) {
+	res := TestResultsResult{TestSuites: []TestSuite{{
+		Name: "S", TestCount: 1, DurationMS: 5, TestSuites: []TestSuite{},
+		TestCases: []TestCase{{Name: "c", ClassName: "K", TestSuites: []string{"P", "S"}, Identifier: "K/c()", Status: "failed", Message: "m", DurationMS: 5, Flaky: true,
+			Runs: []TestRun{{Name: "r", Status: "failed", Message: "m", DurationMS: 5}}}},
+	}}}
+	const want = `{"test_suites":[{"name":"S","test_count":1,"failure_count":0,"error_count":0,"skipped_count":0,"duration_ms":5,` +
+		`"test_cases":[{"name":"c","class_name":"K","test_suites":["P","S"],"identifier":"K/c()","status":"failed","message":"m","duration_ms":5,"flaky":true,` +
+		`"runs":[{"name":"r","status":"failed","message":"m","duration_ms":5}]}],"test_suites":[]}]}`
+	b, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(b))
+
+	y, err := yaml.Marshal(res)
+	require.NoError(t, err)
+	assert.Contains(t, string(y), "test_count: 1")
+	assert.Contains(t, string(y), "duration_ms: 5")
+	assert.Contains(t, string(y), "class_name: K")
+	assert.Contains(t, string(y), "test_suites:\n")
+	assert.Contains(t, string(y), "identifier: K/c()")
+	assert.Contains(t, string(y), "test_cases:")
 }
 
 func newFakeServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -801,3 +1394,112 @@ func newSummaryNotFoundServer(t *testing.T, buildStatusCode int, buildBody strin
 		_, _ = w.Write([]byte(`{"message":"not found"}`))
 	})
 }
+
+// newStepLogsServer answers the step summary with stepsSummaryJSON and each step's log
+// with an archive URL, whose JSON holds three messages for s-2 and none for
+// any other step.
+func newStepLogsServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	archive := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/s-2" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"message":"s-2 one\n","level":"normal"},{"message":"s-2 two\n","level":"normal"},{"message":"s-2 three\n","level":"normal"}]`))
+	})
+	return newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/apps/my-app/builds/b-1/log/steps/"); ok {
+			if id == "s-3" {
+				// build-log-service answers an empty step without an archive URL.
+				_, _ = w.Write([]byte(`{"log_chunks":[]}`))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"expiring_raw_log_url":%q}`, archive.URL+"/"+id)
+			return
+		}
+		body, err := filterSummary(stepsSummaryJSON, r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(body)
+	})
+}
+
+// filterSummary applies the status and step_id filters of GET
+// .../log/summary as build-log-service does: it keeps the steps with one of
+// the statuses and the step ID, and the workflows left with any.
+func filterSummary(summary string, query url.Values) ([]byte, error) {
+	statuses, stepID := query["status"], query.Get("step_id")
+	if len(statuses) == 0 && stepID == "" {
+		return []byte(summary), nil
+	}
+	var s struct {
+		IsLogArchived bool `json:"is_log_archived"`
+		Execution     struct {
+			Workflows []struct {
+				WorkflowID string           `json:"workflow_id"`
+				Steps      []map[string]any `json:"steps"`
+			} `json:"workflows"`
+		} `json:"execution"`
+	}
+	if err := json.Unmarshal([]byte(summary), &s); err != nil {
+		return nil, err
+	}
+	workflows := s.Execution.Workflows[:0]
+	for _, wf := range s.Execution.Workflows {
+		steps := wf.Steps[:0]
+		for _, st := range wf.Steps {
+			status, _ := st["status"].(string)
+			id, _ := st["step_id"].(string)
+			if (len(statuses) == 0 || slices.Contains(statuses, status)) && (stepID == "" || id == stepID) {
+				steps = append(steps, st)
+			}
+		}
+		if len(steps) > 0 {
+			wf.Steps = steps
+			workflows = append(workflows, wf)
+		}
+	}
+	s.Execution.Workflows = workflows
+	return json.Marshal(s)
+}
+
+func testCasePaths(suites []TestSuite) []string {
+	var paths []string
+	for _, su := range suites {
+		for _, tc := range su.TestCases {
+			paths = append(paths, su.Name+"/"+tc.Name)
+		}
+		paths = append(paths, testCasePaths(su.TestSuites)...)
+	}
+	return paths
+}
+
+const testResultsJSON = `{"test_suites": [
+  {"name": "LoginTests", "test_count": 4, "failure_count": 1, "error_count": 1, "skipped_count": 0, "duration_in_ms": 2800,
+   "properties": [{"key": "k", "value": "v"}], "attachments": [],
+   "test_cases": [
+     {"name": "testOK", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 120, "flaky": false, "runs": []},
+     {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "expected error\nat line 12", "duration_in_ms": 1100, "flaky": false,
+      "test_suites": ["AppTests", "LoginTests"],
+      "properties": [{"key": "configuration-hash", "value": "abc"}, {"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}]},
+     {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true,
+      "runs": [{"status": "failed", "message": "timeout", "duration_in_ms": 900}, {"status": "passed", "duration_in_ms": 400}]}
+   ],
+   "test_suites": [
+     {"name": "SSO", "test_count": 1, "failure_count": 0, "error_count": 1, "skipped_count": 0, "duration_in_ms": 300,
+      "test_cases": [{"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300}],
+      "test_suites": []}
+   ]},
+  {"name": "Empty", "test_count": 0, "failure_count": 0, "error_count": 0, "skipped_count": 0, "duration_in_ms": 0, "test_cases": [], "test_suites": []}
+]}`
+
+const testCasesJSON = `{"test_cases": [
+  {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true, "suite_path": ["LoginTests"]},
+  {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "expected error", "duration_in_ms": 1100,
+   "test_suites": ["AppTests", "LoginTests"], "properties": [{"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}],
+   "suite_path": ["LoginTests"], "test_case_identifier": "LoginTests/testWrongPassword()"},
+  {"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300, "suite_path": ["LoginTests", "SSO"]},
+  {"name": "testOK", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 120, "suite_path": ["LoginTests"]}
+]}`

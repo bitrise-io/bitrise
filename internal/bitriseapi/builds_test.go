@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -393,6 +395,57 @@ func TestBuildLogSummary_PropagatesAPIError(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, apiErr.StatusCode)
 }
 
+func TestBuildStepLog_ConcatenatesArchivedMessages(t *testing.T) {
+	var gotAuthHeader string
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuthHeader = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`[{"message":"first\n","level":"normal"},{"message":"second\n","level":"error"}]`))
+	}))
+	t.Cleanup(rawSrv.Close)
+
+	var gotPath string
+	apiSrv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = fmt.Fprintf(w, `{"expiring_raw_log_url":%q}`, rawSrv.URL)
+	})
+
+	var log strings.Builder
+	require.NoError(t, newAPIClient(t, apiSrv.URL, "t").BuildStepLog(context.Background(), "my-app", "my-build", "step-1", &log))
+	assert.Equal(t, "/apps/my-app/builds/my-build/log/steps/step-1", gotPath)
+	assert.Equal(t, "first\nsecond\n", log.String())
+	assert.Empty(t, gotAuthHeader, "the presigned URL must not receive our Authorization header")
+}
+
+func TestBuildStepLog_EmptyWithoutArchiveURL(t *testing.T) {
+	for _, body := range []string{
+		`{"log_chunks":[],"next_before_timestamp":null,"next_after_timestamp":null}`,
+		`{"log_chunks":null,"next_before_timestamp":null,"next_after_timestamp":null}`,
+	} {
+		apiSrv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		})
+
+		var log strings.Builder
+		require.NoError(t, newAPIClient(t, apiSrv.URL, "t").BuildStepLog(context.Background(), "my-app", "my-build", "step-1", &log))
+		assert.Empty(t, log.String())
+	}
+}
+
+func TestBuildStepLog_RejectsMalformedArchive(t *testing.T) {
+	for _, body := range []string{"not json", `{"message":"a"}`, `[{"message":"a"}`, `[{"message":1}]`, `[{"message":"a"}] x`, `[{"message":"a"}] []`} {
+		rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(rawSrv.Close)
+		apiSrv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"expiring_raw_log_url":%q}`, rawSrv.URL)
+		})
+
+		err := newAPIClient(t, apiSrv.URL, "t").BuildStepLog(context.Background(), "my-app", "my-build", "step-1", io.Discard)
+		require.ErrorContains(t, err, "decode step log", "body %q", body)
+	}
+}
+
 func TestBuildLogSummary_PathAndParse(t *testing.T) {
 	var gotPath string
 	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -430,6 +483,66 @@ func TestBuildLogSummary_PathAndParse(t *testing.T) {
 	assert.True(t, wf.Steps[1].StartedAt.IsZero())
 }
 
+func TestBuildTestResults_PathAndParse(t *testing.T) {
+	var gotPath string
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"test_suites": [{
+  "name": "LoginTests", "test_count": 2, "failure_count": 1, "error_count": 0, "skipped_count": 0, "duration_in_ms": 1500,
+  "test_cases": [
+    {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true,
+     "runs": [{"name": "run 1", "status": "failed", "message": "timeout", "duration_in_ms": 900}]},
+    {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "boom", "duration_in_ms": 200,
+     "test_suites": ["AppTests", "LoginTests"], "properties": [{"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}]}
+  ],
+  "test_suites": [{"name": "SSO", "test_count": 0, "test_cases": [], "test_suites": []}]
+}]}`))
+	})
+
+	res, err := newAPIClient(t, srv.URL, "t").BuildTestResults(context.Background(), "my-app", "my-build", TestResultsQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/my-build/test-results", gotPath)
+	require.Len(t, res.TestSuites, 1)
+	su := res.TestSuites[0]
+	assert.Equal(t, "LoginTests", su.Name)
+	assert.Equal(t, 2, su.TestCount)
+	assert.Equal(t, 1, su.FailureCount)
+	assert.Equal(t, int64(1500), su.DurationInMS)
+	require.Len(t, su.TestCases, 2)
+	assert.True(t, su.TestCases[0].Flaky)
+	assert.Equal(t, []TestRun{{Name: "run 1", Status: "failed", Message: "timeout", DurationInMS: 900}}, su.TestCases[0].Runs)
+	assert.Equal(t, "boom", su.TestCases[1].Message)
+	assert.Equal(t, []string{"AppTests", "LoginTests"}, su.TestCases[1].TestSuites)
+	assert.Equal(t, []TestProperty{{Key: "test-identifier", Value: "LoginTests/testWrongPassword()"}}, su.TestCases[1].Properties)
+	require.Len(t, su.TestSuites, 1)
+	assert.Equal(t, "SSO", su.TestSuites[0].Name)
+}
+
+func TestBuildTestCases_PathQueryAndParse(t *testing.T) {
+	var gotPath string
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(`{"test_cases": [
+  {"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300,
+   "test_suites": ["SSO"], "properties": [{"key": "test-identifier", "value": "SSOTests/testSAML()"}],
+   "suite_path": ["LoginTests", "SSO"], "test_case_identifier": "SSOTests/testSAML()"}
+]}`))
+	})
+
+	res, err := newAPIClient(t, srv.URL, "t").BuildTestCases(context.Background(), "my-app", "my-build", TestResultsQuery{SortBy: "duration", SortOrder: "desc", Limit: 20})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/my-build/test-cases", gotPath)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}, "limit": {"20"}}, gotQuery)
+	assert.Equal(t, []FlatTestCase{{
+		TestCase: TestCase{
+			Name: "testSAML", ClassName: "SSOTests", Status: "error", Message: "crashed", DurationInMS: 300,
+			TestSuites: []string{"SSO"}, Properties: []TestProperty{{Key: "test-identifier", Value: "SSOTests/testSAML()"}},
+		},
+		SuitePath: []string{"LoginTests", "SSO"},
+	}}, res.TestCases)
+}
+
 func TestBuildLogSummary_Query(t *testing.T) {
 	var gotQuery url.Values
 	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -445,4 +558,33 @@ func TestBuildLogSummary_Query(t *testing.T) {
 	_, err = c.BuildLogSummary(context.Background(), "my-app", "my-build", []string{"failed", "aborted"}, "xcode-test")
 	require.NoError(t, err)
 	assert.Equal(t, url.Values{"status": {"failed", "aborted"}, "step_id": {"xcode-test"}}, gotQuery)
+}
+
+func TestBuildTestResults_Query(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(`{"test_suites": []}`))
+	})
+	c := newAPIClient(t, srv.URL, "t")
+
+	_, err := c.BuildTestResults(context.Background(), "my-app", "my-build", TestResultsQuery{})
+	require.NoError(t, err)
+	assert.Empty(t, gotQuery)
+
+	notFlaky := false
+	_, err = c.BuildTestResults(context.Background(), "my-app", "my-build", TestResultsQuery{
+		Statuses: []string{"failed", "error"}, Suite: "Login Tests", ClassName: "LoginTests", Flaky: &notFlaky,
+		SortBy: "duration", SortOrder: "desc", Limit: 20,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{
+		"status":     {"failed", "error"},
+		"suite":      {"Login Tests"},
+		"class_name": {"LoginTests"},
+		"flaky":      {"false"},
+		"sort_by":    {"duration"},
+		"sort_order": {"desc"},
+		"limit":      {"20"},
+	}, gotQuery)
 }
