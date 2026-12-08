@@ -1051,6 +1051,302 @@ func TestParseStatusFilter(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestService_TestResults_MapsTree(t *testing.T) {
+	var gotPath string
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(testResultsJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/b-1/test-results", gotPath)
+	require.Len(t, got.TestSuites, 2)
+
+	login := got.TestSuites[0]
+	assert.Equal(t, "LoginTests", login.Name)
+	assert.Equal(t, 4, login.TestCount)
+	assert.Equal(t, 1, login.FailureCount)
+	assert.Equal(t, int64(2800), login.DurationMS)
+	require.Len(t, login.TestCases, 3)
+	failed := login.TestCases[1]
+	assert.Equal(t, "testWrongPassword", failed.Name)
+	assert.Equal(t, "LoginTests", failed.ClassName)
+	assert.Equal(t, "failed", failed.Status)
+	assert.Equal(t, "expected error\nat line 12", failed.Message)
+	assert.Equal(t, []string{"AppTests", "LoginTests"}, failed.TestSuites)
+	assert.Equal(t, "LoginTests/testWrongPassword()", failed.Identifier)
+	assert.Empty(t, login.TestCases[0].Identifier, "a case without the test-identifier property has no identifier")
+	flaky := login.TestCases[2]
+	assert.True(t, flaky.Flaky)
+	assert.Equal(t, []TestRun{{Status: "failed", Message: "timeout", DurationMS: 900}, {Status: "passed", DurationMS: 400}}, flaky.Runs)
+
+	require.Len(t, login.TestSuites, 1)
+	assert.Equal(t, "SSO", login.TestSuites[0].Name)
+	require.Len(t, login.TestSuites[0].TestCases, 1)
+
+	empty := got.TestSuites[1]
+	assert.Equal(t, "Empty", empty.Name)
+	assert.NotNil(t, empty.TestCases, "an empty suite must render as [] not null")
+	assert.NotNil(t, empty.TestSuites)
+}
+
+func TestService_TestResults_SendsFilters(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(`{"test_suites": []}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+	flaky, notFlaky := true, false
+
+	tests := []struct {
+		name   string
+		filter TestResultsFilter
+		want   url.Values
+	}{
+		{"none", TestResultsFilter{}, url.Values{}},
+		{"statuses", TestResultsFilter{Statuses: []string{"failed", "error"}}, url.Values{"status": {"failed", "error"}}},
+		{"suite and class name", TestResultsFilter{Suite: "LoginTests", ClassName: "SSOTests"}, url.Values{"suite": {"LoginTests"}, "class_name": {"SSOTests"}}},
+		{"flaky", TestResultsFilter{Flaky: &flaky}, url.Values{"flaky": {"true"}}},
+		{"not flaky", TestResultsFilter{Flaky: &notFlaky}, url.Values{"flaky": {"false"}}},
+		{"sort", TestResultsFilter{SortBy: "duration", SortOrder: "desc"}, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}}},
+		{"limit", TestResultsFilter{Limit: 20}, url.Values{"limit": {"20"}}},
+		{"name is matched on the client", TestResultsFilter{Name: "sso"}, url.Values{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, gotQuery)
+			assert.NotNil(t, got.TestSuites, "an empty result must render as [] not null")
+		})
+	}
+}
+
+func TestService_TestResults_NameFilter(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(testResultsJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	tests := []struct {
+		name   string
+		filter TestResultsFilter
+		want   []string
+	}{
+		{"matches class name case-insensitively", TestResultsFilter{Name: "ssotests"}, []string{"SSO/testSAML"}},
+		{"matches name", TestResultsFilter{Name: "PASSWORD"}, []string{"LoginTests/testWrongPassword"}},
+		{"matches the name as listed", TestResultsFilter{Name: "SSOTests.testSAML"}, []string{"SSO/testSAML"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, testCasePaths(got.TestSuites))
+			for _, su := range got.TestSuites {
+				assert.NotEqual(t, "Empty", su.Name, "a name filter drops suites left without test cases")
+			}
+		})
+	}
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "saml"})
+	require.NoError(t, err)
+	require.Len(t, got.TestSuites, 1)
+	assert.Equal(t, "LoginTests", got.TestSuites[0].Name, "the parent of a matching suite stays as its container")
+	assert.Empty(t, got.TestSuites[0].TestCases)
+	assert.NotNil(t, got.TestSuites[0].TestCases)
+	assert.Equal(t, 4, got.TestSuites[0].TestCount, "counts stay the suite's reported totals")
+
+	got, err = svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "nothing-matches"})
+	require.NoError(t, err)
+	assert.Empty(t, got.TestSuites)
+	assert.NotNil(t, got.TestSuites, "an empty result must render as [] not null")
+}
+
+func TestService_TestResults_RejectsInvalidFilters(t *testing.T) {
+	svc := NewService(newAPIClient(t, "https://unused.test"))
+
+	tests := []struct {
+		filter TestResultsFilter
+		want   string
+	}{
+		{TestResultsFilter{Statuses: []string{"failure"}}, `unknown test status "failure" (expected: passed, failed, skipped, error)`},
+		{TestResultsFilter{SortBy: "size"}, `unknown sort field "size" (expected: duration, name, status)`},
+		{TestResultsFilter{SortBy: "name", SortOrder: "up"}, `unknown sort order "up" (expected: asc, desc)`},
+		{TestResultsFilter{SortOrder: "desc"}, "a sort order needs a sort field"},
+		{TestResultsFilter{Limit: -1}, "limit must be between 0 (all) and 1000"},
+		{TestResultsFilter{Limit: 1001}, "limit must be between 0 (all) and 1000"},
+		{TestResultsFilter{Name: "sso", Limit: 20}, "a limit with a name filter is only supported on the flat list of test cases"},
+	}
+	for _, tt := range tests {
+		_, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
+		require.EqualError(t, err, tt.want)
+	}
+}
+
+func TestService_TestResults_MapsAPIErrors(t *testing.T) {
+	tests := map[int]string{
+		http.StatusBadRequest: "Couldn't fetch test results for this build. Please try again later!",
+		http.StatusForbidden:  "Couldn't fetch test results for this build. Please try again later!",
+		http.StatusNotFound:   `build "b-1" not found`,
+		http.StatusBadGateway: "Couldn't fetch test results",
+	}
+	for code, want := range tests {
+		srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"message":"Couldn't fetch test results for this build. Please try again later!"}`))
+		})
+		_, err := NewService(newAPIClient(t, srv.URL)).TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), want, "status %d", code)
+	}
+}
+
+func TestService_TestResults_BadRequestReturnsServerMessage(t *testing.T) {
+	for _, msg := range []string{"Test results are available once the build has finished", "Invalid limit: must be an integer between 1 and 1000"} {
+		srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error_msg":"` + msg + `"}`))
+		})
+		_, err := NewService(newAPIClient(t, srv.URL)).TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+		require.EqualError(t, err, msg)
+	}
+}
+
+func TestService_TestResults_ForbiddenWithoutMessage(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	_, err := NewService(newAPIClient(t, srv.URL)).TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.EqualError(t, err, "the plan of the app's workspace does not include test reports")
+}
+
+func TestService_TestResults_RequiresSlugs(t *testing.T) {
+	svc := NewService(newAPIClient(t, "https://unused.test"))
+	_, err := svc.TestResults(context.Background(), "", "b", TestResultsFilter{})
+	assert.Error(t, err)
+	_, err = svc.TestResults(context.Background(), "a", "", TestResultsFilter{})
+	assert.Error(t, err)
+}
+
+func TestService_TestResults_NameFilterKeepsSuitesSorted(t *testing.T) {
+	// Sorted by duration as the server sorts it, before the name filter: each
+	// suite by its fastest test case, the matching ones or not.
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"test_suites": [
+  {"name": "P", "test_cases": [{"name": "match1", "status": "passed", "duration_in_ms": 400}], "test_suites": [
+    {"name": "N1", "test_cases": [{"name": "other", "status": "passed", "duration_in_ms": 5}, {"name": "match2", "status": "passed", "duration_in_ms": 300}], "test_suites": []},
+    {"name": "N2", "test_cases": [{"name": "match3", "status": "passed", "duration_in_ms": 200}], "test_suites": []}
+  ]},
+  {"name": "Q", "test_cases": [{"name": "match4", "status": "passed", "duration_in_ms": 100}], "test_suites": []}
+]}`))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "match", SortBy: "duration"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Q/match4", "P/match1", "N2/match3", "N1/match2"}, testCasePaths(got.TestSuites))
+}
+
+func TestService_TestCases(t *testing.T) {
+	var gotPath string
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{SortBy: "duration", SortOrder: "desc", Limit: 3})
+	require.NoError(t, err)
+	assert.Equal(t, "/apps/my-app/builds/b-1/test-cases", gotPath)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}, "limit": {"3"}}, gotQuery)
+	require.Len(t, got.Items, 4, "the server applies the limit")
+	assert.Equal(t, FlatTestCase{
+		TestCase: TestCase{
+			Name: "testWrongPassword", ClassName: "LoginTests", TestSuites: []string{"AppTests", "LoginTests"}, Identifier: "LoginTests/testWrongPassword()",
+			Status: "failed", Message: "expected error", DurationMS: 1100,
+		},
+		SuitePath: []string{"LoginTests"},
+	}, got.Items[1])
+	assert.Equal(t, []string{"LoginTests", "SSO"}, got.Items[2].SuitePath)
+}
+
+func TestService_TestCases_NameFilterKeepsTheFirstMatches(t *testing.T) {
+	var gotQuery url.Values
+	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(testCasesJSON))
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	got, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "logintests.", SortBy: "duration", SortOrder: "desc", Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}}, gotQuery, "the limit is applied after the name filter")
+	var names []string
+	for _, tc := range got.Items {
+		names = append(names, tc.Name)
+	}
+	assert.Equal(t, []string{"testRetry", "testWrongPassword"}, names)
+
+	got, err = svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "nothing-matches"})
+	require.NoError(t, err)
+	assert.NotNil(t, got.Items, "an empty result must render as [] not null")
+	assert.Empty(t, got.Items)
+}
+
+func TestService_TestCases_ChecksTheRequest(t *testing.T) {
+	srv := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	svc := NewService(newAPIClient(t, srv.URL))
+
+	_, err := svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{SortOrder: "desc"})
+	require.EqualError(t, err, "a sort order needs a sort field")
+	_, err = svc.TestCases(context.Background(), "my-app", "b-1", TestResultsFilter{})
+	require.EqualError(t, err, `build "b-1" not found`)
+}
+
+func TestTestCasesResult_JSONShape(t *testing.T) {
+	res := TestCasesResult{Items: []FlatTestCase{{
+		TestCase:  TestCase{Name: "c", ClassName: "K", Identifier: "K/c()", Status: "passed", DurationMS: 5},
+		SuitePath: []string{"P", "S"},
+	}}}
+	const want = `{"items":[{"name":"c","class_name":"K","identifier":"K/c()","status":"passed","duration_ms":5,"flaky":false,"suite_path":["P","S"]}]}`
+	b, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(b))
+
+	y, err := yaml.Marshal(res)
+	require.NoError(t, err)
+	assert.Equal(t, "items:\n- name: c\n  class_name: K\n  identifier: K/c()\n  status: passed\n  duration_ms: 5\n  flaky: false\n  suite_path:\n  - P\n  - S\n", string(y))
+}
+
+func TestTestResultsResult_JSONShape(t *testing.T) {
+	res := TestResultsResult{TestSuites: []TestSuite{{
+		Name: "S", TestCount: 1, DurationMS: 5, TestSuites: []TestSuite{},
+		TestCases: []TestCase{{Name: "c", ClassName: "K", TestSuites: []string{"P", "S"}, Identifier: "K/c()", Status: "failed", Message: "m", DurationMS: 5, Flaky: true,
+			Runs: []TestRun{{Name: "r", Status: "failed", Message: "m", DurationMS: 5}}}},
+	}}}
+	const want = `{"test_suites":[{"name":"S","test_count":1,"failure_count":0,"error_count":0,"skipped_count":0,"duration_ms":5,` +
+		`"test_cases":[{"name":"c","class_name":"K","test_suites":["P","S"],"identifier":"K/c()","status":"failed","message":"m","duration_ms":5,"flaky":true,` +
+		`"runs":[{"name":"r","status":"failed","message":"m","duration_ms":5}]}],"test_suites":[]}]}`
+	b, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.JSONEq(t, want, string(b))
+
+	y, err := yaml.Marshal(res)
+	require.NoError(t, err)
+	assert.Contains(t, string(y), "test_count: 1")
+	assert.Contains(t, string(y), "duration_ms: 5")
+	assert.Contains(t, string(y), "class_name: K")
+	assert.Contains(t, string(y), "test_suites:\n")
+	assert.Contains(t, string(y), "identifier: K/c()")
+	assert.Contains(t, string(y), "test_cases:")
+}
+
 func newFakeServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(handler)
@@ -1168,3 +1464,42 @@ func filterSummary(summary string, query url.Values) ([]byte, error) {
 	s.Execution.Workflows = workflows
 	return json.Marshal(s)
 }
+
+func testCasePaths(suites []TestSuite) []string {
+	var paths []string
+	for _, su := range suites {
+		for _, tc := range su.TestCases {
+			paths = append(paths, su.Name+"/"+tc.Name)
+		}
+		paths = append(paths, testCasePaths(su.TestSuites)...)
+	}
+	return paths
+}
+
+const testResultsJSON = `{"test_suites": [
+  {"name": "LoginTests", "test_count": 4, "failure_count": 1, "error_count": 1, "skipped_count": 0, "duration_in_ms": 2800,
+   "properties": [{"key": "k", "value": "v"}], "attachments": [],
+   "test_cases": [
+     {"name": "testOK", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 120, "flaky": false, "runs": []},
+     {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "expected error\nat line 12", "duration_in_ms": 1100, "flaky": false,
+      "test_suites": ["AppTests", "LoginTests"],
+      "properties": [{"key": "configuration-hash", "value": "abc"}, {"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}]},
+     {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true,
+      "runs": [{"status": "failed", "message": "timeout", "duration_in_ms": 900}, {"status": "passed", "duration_in_ms": 400}]}
+   ],
+   "test_suites": [
+     {"name": "SSO", "test_count": 1, "failure_count": 0, "error_count": 1, "skipped_count": 0, "duration_in_ms": 300,
+      "test_cases": [{"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300}],
+      "test_suites": []}
+   ]},
+  {"name": "Empty", "test_count": 0, "failure_count": 0, "error_count": 0, "skipped_count": 0, "duration_in_ms": 0, "test_cases": [], "test_suites": []}
+]}`
+
+const testCasesJSON = `{"test_cases": [
+  {"name": "testRetry", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 1300, "flaky": true, "suite_path": ["LoginTests"]},
+  {"name": "testWrongPassword", "class_name": "LoginTests", "status": "failed", "message": "expected error", "duration_in_ms": 1100,
+   "test_suites": ["AppTests", "LoginTests"], "properties": [{"key": "test-identifier", "value": "LoginTests/testWrongPassword()"}],
+   "suite_path": ["LoginTests"], "test_case_identifier": "LoginTests/testWrongPassword()"},
+  {"name": "testSAML", "class_name": "SSOTests", "status": "error", "message": "crashed", "duration_in_ms": 300, "suite_path": ["LoginTests", "SSO"]},
+  {"name": "testOK", "class_name": "LoginTests", "status": "passed", "duration_in_ms": 120, "suite_path": ["LoginTests"]}
+]}`

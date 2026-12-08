@@ -3,6 +3,7 @@ package build
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -183,6 +184,100 @@ type StepLogsResult struct {
 type LogResult struct {
 	Log      string `json:"log" yaml:"log"`
 	Complete bool   `json:"complete" yaml:"complete"`
+}
+
+// TestResultsResult is the test report of a build: its top-level suites.
+type TestResultsResult struct {
+	TestSuites []TestSuite `json:"test_suites" yaml:"test_suites"`
+}
+
+// TestCasesResult is the test cases of a build as one list.
+type TestCasesResult struct {
+	Items []FlatTestCase `json:"items" yaml:"items"`
+}
+
+// FlatTestCase is a test case of TestCasesResult. SuitePath names the suites
+// the report nests it in, outermost first, which can differ from TestSuites.
+type FlatTestCase struct {
+	TestCase  `yaml:",inline"`
+	SuitePath []string `json:"suite_path" yaml:"suite_path"`
+}
+
+// TestSuite is one suite of a build's test report. The counts and duration
+// are the suite's own totals as reported, and stay so when a filter leaves
+// out some of its test cases.
+type TestSuite struct {
+	Name         string      `json:"name" yaml:"name"`
+	TestCount    int         `json:"test_count" yaml:"test_count"`
+	FailureCount int         `json:"failure_count" yaml:"failure_count"`
+	ErrorCount   int         `json:"error_count" yaml:"error_count"`
+	SkippedCount int         `json:"skipped_count" yaml:"skipped_count"`
+	DurationMS   int64       `json:"duration_ms" yaml:"duration_ms"`
+	TestCases    []TestCase  `json:"test_cases" yaml:"test_cases"`
+	TestSuites   []TestSuite `json:"test_suites" yaml:"test_suites"`
+}
+
+// TestCase is one test case of a suite. Runs lists its attempts when it was
+// retried. TestSuites names the suites the test case originally belonged to,
+// which can differ from where the report nests it, and Identifier is the test
+// framework's own identifier of it, when the report gives one.
+type TestCase struct {
+	Name       string    `json:"name" yaml:"name"`
+	ClassName  string    `json:"class_name,omitempty" yaml:"class_name,omitempty"`
+	TestSuites []string  `json:"test_suites,omitempty" yaml:"test_suites,omitempty"`
+	Identifier string    `json:"identifier,omitempty" yaml:"identifier,omitempty"`
+	Status     string    `json:"status" yaml:"status"`
+	Message    string    `json:"message,omitempty" yaml:"message,omitempty"`
+	DurationMS int64     `json:"duration_ms" yaml:"duration_ms"`
+	Flaky      bool      `json:"flaky" yaml:"flaky"`
+	Runs       []TestRun `json:"runs,omitempty" yaml:"runs,omitempty"`
+}
+
+// TestRun is one attempt of a retried test case.
+type TestRun struct {
+	Name       string `json:"name,omitempty" yaml:"name,omitempty"`
+	Status     string `json:"status" yaml:"status"`
+	Message    string `json:"message,omitempty" yaml:"message,omitempty"`
+	DurationMS int64  `json:"duration_ms" yaml:"duration_ms"`
+}
+
+// TestStatuses lists every status a test case can have.
+var TestStatuses = []string{"passed", "failed", "skipped", "error"}
+
+// TestSortFields lists the fields test cases can be sorted by. Ascending
+// status order puts error first, then failed, skipped and passed.
+var TestSortFields = []string{"duration", "name", "status"}
+
+// TestSortOrders lists the directions of a test case sort.
+var TestSortOrders = []string{"asc", "desc"}
+
+// MaxTestResultsLimit is the most test cases one request can be limited to.
+const MaxTestResultsLimit = 1000
+
+// TestResultsFilter narrows, sorts and limits a test report. Every set field
+// must match. Statuses matches any of the listed statuses. Suite is the exact
+// name of a suite at any depth, and keeps that suite's whole subtree.
+// ClassName is an exact class name. Name is a case-insensitive substring of a
+// test case's name as listed (TestCaseDisplayName). SortBy sorts the suites at every level and
+// the test cases within each suite, and SortOrder, which needs SortBy, sets
+// its direction. Limit keeps the first test cases of the whole build in that
+// order, or in report order without SortBy.
+// Name is matched on the client, everything else on the server.
+type TestResultsFilter struct {
+	Statuses  []string
+	Suite     string
+	ClassName string
+	Name      string
+	Flaky     *bool
+	SortBy    string
+	SortOrder string
+	Limit     int
+}
+
+// IsSet reports whether the filter can leave out test cases. Sorting alone
+// does not.
+func (f TestResultsFilter) IsSet() bool {
+	return len(f.Statuses) > 0 || f.Suite != "" || f.ClassName != "" || f.Name != "" || f.Flaky != nil || f.Limit > 0
 }
 
 // Service exposes build operations to the cmd layer.
@@ -596,6 +691,129 @@ func ValidateStepStatus(status string) error {
 	return nil
 }
 
+// TestResults returns the test report of a finished build, narrowed by f.
+// When f is set, suites left with no test cases and no child suites are
+// dropped.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-results.
+func (s *Service) TestResults(ctx context.Context, appSlug, buildSlug string, f TestResultsFilter) (TestResultsResult, error) {
+	if err := s.checkTestResultsRequest(appSlug, buildSlug, f); err != nil {
+		return TestResultsResult{}, err
+	}
+	// The name filter runs on the client, after the server's limit. Limiting
+	// the tree on the client would mean ranking its test cases the way the
+	// server does; the flat list already comes ranked.
+	if f.Name != "" && f.Limit > 0 {
+		return TestResultsResult{}, errors.New("a limit with a name filter is only supported on the flat list of test cases")
+	}
+	resp, err := s.client.BuildTestResults(ctx, appSlug, buildSlug, f.query())
+	if err != nil {
+		return TestResultsResult{}, testResultsError(err, buildSlug)
+	}
+	suites := testSuitesFromAPI(resp.TestSuites, strings.ToLower(f.Name))
+	if f.Name != "" && f.SortBy != "" {
+		sortTestSuites(suites, f)
+	}
+	return TestResultsResult{TestSuites: suites}, nil
+}
+
+// TestCases returns the test cases of a finished build as one list, narrowed
+// by f, with the sort and limit applied across all suites.
+// Endpoint: GET /apps/{app-slug}/builds/{build-slug}/test-cases.
+func (s *Service) TestCases(ctx context.Context, appSlug, buildSlug string, f TestResultsFilter) (TestCasesResult, error) {
+	if err := s.checkTestResultsRequest(appSlug, buildSlug, f); err != nil {
+		return TestCasesResult{}, err
+	}
+	resp, err := s.client.BuildTestCases(ctx, appSlug, buildSlug, f.query())
+	if err != nil {
+		return TestCasesResult{}, testResultsError(err, buildSlug)
+	}
+	name := strings.ToLower(f.Name)
+	items := []FlatTestCase{}
+	for _, tc := range resp.TestCases {
+		if name != "" && !strings.Contains(strings.ToLower(TestCaseDisplayName(tc.ClassName, tc.Name)), name) {
+			continue
+		}
+		items = append(items, FlatTestCase{TestCase: testCaseFromAPI(tc.TestCase), SuitePath: tc.SuitePath})
+	}
+	// The list comes sorted, so the first ones left by the name filter are
+	// the ones the server's limit would have kept.
+	if f.Name != "" && f.Limit > 0 && len(items) > f.Limit {
+		items = items[:f.Limit]
+	}
+	return TestCasesResult{Items: items}, nil
+}
+
+func (s *Service) checkTestResultsRequest(appSlug, buildSlug string, f TestResultsFilter) error {
+	if s.client == nil {
+		return fmt.Errorf("API client not configured")
+	}
+	if appSlug == "" {
+		return fmt.Errorf("app ID is required")
+	}
+	if buildSlug == "" {
+		return fmt.Errorf("build ID is required")
+	}
+	for _, st := range f.Statuses {
+		if !slices.Contains(TestStatuses, st) {
+			return fmt.Errorf("unknown test status %q (expected: %s)", st, strings.Join(TestStatuses, ", "))
+		}
+	}
+	if f.SortBy != "" && !slices.Contains(TestSortFields, f.SortBy) {
+		return fmt.Errorf("unknown sort field %q (expected: %s)", f.SortBy, strings.Join(TestSortFields, ", "))
+	}
+	if f.SortOrder != "" {
+		if !slices.Contains(TestSortOrders, f.SortOrder) {
+			return fmt.Errorf("unknown sort order %q (expected: %s)", f.SortOrder, strings.Join(TestSortOrders, ", "))
+		}
+		if f.SortBy == "" {
+			return fmt.Errorf("a sort order needs a sort field")
+		}
+	}
+	if f.Limit < 0 || f.Limit > MaxTestResultsLimit {
+		return fmt.Errorf("limit must be between 0 (all) and %d", MaxTestResultsLimit)
+	}
+	return nil
+}
+
+func (f TestResultsFilter) query() bitriseapi.TestResultsQuery {
+	q := bitriseapi.TestResultsQuery{
+		Statuses:  f.Statuses,
+		Suite:     f.Suite,
+		ClassName: f.ClassName,
+		Flaky:     f.Flaky,
+		SortBy:    f.SortBy,
+		SortOrder: f.SortOrder,
+	}
+	// The server would apply the limit before the name filter, which runs on
+	// the client, and leave fewer test cases than asked for.
+	if f.Name == "" {
+		q.Limit = f.Limit
+	}
+	return q
+}
+
+func testResultsError(err error, buildSlug string) error {
+	var apiErr *bitriseapi.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusBadRequest:
+			// Either the build has not finished yet or a filter value is
+			// invalid; the message says which.
+			if apiErr.Message != "" {
+				return errors.New(apiErr.Message)
+			}
+		case http.StatusForbidden:
+			if apiErr.Message != "" {
+				return errors.New(apiErr.Message)
+			}
+			return fmt.Errorf("the plan of the app's workspace does not include test reports")
+		case http.StatusNotFound:
+			return fmt.Errorf("build %q not found", buildSlug)
+		}
+	}
+	return err
+}
+
 // AbortRequest describes a build-abort operation.
 type AbortRequest struct {
 	AppSlug             string
@@ -734,6 +952,149 @@ func stepFromAPI(st bitriseapi.BuildExecutionStep, workflow string) Step {
 	}
 	for _, e := range st.Errors {
 		out.Errors = append(out.Errors, StepError{Code: e.Code, Message: e.Message})
+	}
+	return out
+}
+
+// testSuitesFromAPI converts suites. A non-empty name, which must be
+// lowercase, keeps only the test cases whose TestCaseDisplayName contains it,
+// and drops the suites left without test cases and child suites.
+func testSuitesFromAPI(suites []bitriseapi.TestSuite, name string) []TestSuite {
+	out := []TestSuite{}
+	for _, su := range suites {
+		ts := TestSuite{
+			Name:         su.Name,
+			TestCount:    su.TestCount,
+			FailureCount: su.FailureCount,
+			ErrorCount:   su.ErrorCount,
+			SkippedCount: su.SkippedCount,
+			DurationMS:   su.DurationInMS,
+			TestCases:    []TestCase{},
+			TestSuites:   testSuitesFromAPI(su.TestSuites, name),
+		}
+		for _, tc := range su.TestCases {
+			if name == "" || strings.Contains(strings.ToLower(TestCaseDisplayName(tc.ClassName, tc.Name)), name) {
+				ts.TestCases = append(ts.TestCases, testCaseFromAPI(tc))
+			}
+		}
+		if name != "" && len(ts.TestCases) == 0 && len(ts.TestSuites) == 0 {
+			continue
+		}
+		out = append(out, ts)
+	}
+	return out
+}
+
+// TestCaseDisplayName is how test results name a test case: Class.name, or
+// the name alone when it already starts with the class name, as in Jest
+// reports, which give the full name as both.
+func TestCaseDisplayName(className, name string) string {
+	if className == "" || strings.HasPrefix(name, className) {
+		return name
+	}
+	return className + "." + name
+}
+
+// sortTestSuites orders the suites at every level by their first test case, as
+// the server does. The server sorts before the name filter, which runs on the
+// client and can change which test case comes first. Suites without test cases
+// go last. It returns the first test case of suites.
+func sortTestSuites(suites []TestSuite, f TestResultsFilter) *TestCase {
+	type keyedSuite struct {
+		suite TestSuite
+		first *TestCase
+	}
+	keyed := make([]keyedSuite, len(suites))
+	for i := range suites {
+		first := sortTestSuites(suites[i].TestSuites, f)
+		// A suite's own test cases are already sorted; on a tie the server
+		// takes the suite's own over its nested suites'.
+		if len(suites[i].TestCases) > 0 && (first == nil || orderTestCases(suites[i].TestCases[0], *first, f) <= 0) {
+			first = &suites[i].TestCases[0]
+		}
+		keyed[i] = keyedSuite{suite: suites[i], first: first}
+	}
+	slices.SortStableFunc(keyed, func(a, b keyedSuite) int {
+		switch {
+		case a.first == nil && b.first == nil:
+			return 0
+		case a.first == nil:
+			return 1
+		case b.first == nil:
+			return -1
+		}
+		return orderTestCases(*a.first, *b.first, f)
+	})
+	for i, k := range keyed {
+		suites[i] = k.suite
+	}
+	if len(keyed) == 0 {
+		return nil
+	}
+	return keyed[0].first
+}
+
+func orderTestCases(a, b TestCase, f TestResultsFilter) int {
+	order := compareTestCases(a, b, f.SortBy)
+	if f.SortOrder == "desc" {
+		return -order
+	}
+	return order
+}
+
+func compareTestCases(a, b TestCase, sortBy string) int {
+	switch sortBy {
+	case "duration":
+		return cmp.Compare(a.DurationMS, b.DurationMS)
+	case "name":
+		return cmp.Compare(testCaseSortName(a), testCaseSortName(b))
+	case "status":
+		return cmp.Compare(testStatusRank(a.Status), testStatusRank(b.Status))
+	}
+	return 0
+}
+
+// testCaseSortName is the server's name sort key: class_name.name, ignoring
+// case. Unlike TestCaseDisplayName, it keeps a class name the name already
+// starts with.
+func testCaseSortName(tc TestCase) string {
+	if tc.ClassName == "" {
+		return strings.ToLower(tc.Name)
+	}
+	return strings.ToLower(tc.ClassName + "." + tc.Name)
+}
+
+func testStatusRank(status string) int {
+	if i := slices.Index(testStatusSortOrder, status); i >= 0 {
+		return i
+	}
+	return len(testStatusSortOrder)
+}
+
+var testStatusSortOrder = []string{"error", "failed", "skipped", "passed"}
+
+// testIdentifierProperty is the test case property test reports use for the
+// test framework's own identifier.
+const testIdentifierProperty = "test-identifier"
+
+func testCaseFromAPI(tc bitriseapi.TestCase) TestCase {
+	out := TestCase{
+		Name:       tc.Name,
+		ClassName:  tc.ClassName,
+		TestSuites: tc.TestSuites,
+		Status:     tc.Status,
+		Message:    tc.Message,
+		DurationMS: tc.DurationInMS,
+		Flaky:      tc.Flaky,
+	}
+	for _, p := range tc.Properties {
+		if p.Key == testIdentifierProperty {
+			out.Identifier = p.Value
+			break
+		}
+	}
+	for _, r := range tc.Runs {
+		out.Runs = append(out.Runs, TestRun{Name: r.Name, Status: r.Status, Message: r.Message, DurationMS: r.DurationInMS})
 	}
 	return out
 }
