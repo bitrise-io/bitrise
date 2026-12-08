@@ -18,6 +18,7 @@ cover all of its test cases. --sort orders the suites at every level and the
 test cases within each suite. --limit keeps the first test cases of the whole
 build in that order, or in report order without --sort, so --sort duration
 --order desc --limit 20 lists the 20 slowest test cases, under their suites.
+With --name, --limit needs --flat.
 
 --flat lists the test cases as one list instead, in that order, each with the
 suites it is nested in: --flat --sort duration --order desc --limit 20 ranks
@@ -52,7 +53,7 @@ bitrise build test-results BUILD_ID [flags]
       --flat                list the test cases as one list instead of grouped by suite, with the suites each is nested in
   -f, --format string       Output format. Accepted: raw (default), json, yml
   -h, --help                help for test-results
-      --limit int           list at most this many test cases, the first ones in --sort order across all suites, up to 1000 (default: all)
+      --limit int           list at most this many test cases, the first ones in --sort order across all suites, up to 1000 (default: all); with --name, only with --flat
       --name string         only test cases whose name, as listed (Class.name), contains this text (case-insensitive)
       --order string        direction of --sort: asc, desc (default asc)
       --sort string         sort the suites at every level, and the test cases within each suite, or with --flat all test cases of the build, by: duration, name, status. name sorts on Class.name, ignoring case; status puts error first, then failed, skipped and passed

@@ -699,6 +699,12 @@ func (s *Service) TestResults(ctx context.Context, appSlug, buildSlug string, f 
 	if err := s.checkTestResultsRequest(appSlug, buildSlug, f); err != nil {
 		return TestResultsResult{}, err
 	}
+	// The name filter runs on the client, after the server's limit. Limiting
+	// the tree on the client would mean ranking its test cases the way the
+	// server does; the flat list already comes ranked.
+	if f.Name != "" && f.Limit > 0 {
+		return TestResultsResult{}, errors.New("a limit with a name filter is only supported on the flat list of test cases")
+	}
 	resp, err := s.client.BuildTestResults(ctx, appSlug, buildSlug, f.query())
 	if err != nil {
 		return TestResultsResult{}, testResultsError(err, buildSlug)
@@ -706,9 +712,6 @@ func (s *Service) TestResults(ctx context.Context, appSlug, buildSlug string, f 
 	suites := testSuitesFromAPI(resp.TestSuites, strings.ToLower(f.Name))
 	if f.Name != "" && f.SortBy != "" {
 		sortTestSuites(suites, f)
-	}
-	if f.Name != "" && f.Limit > 0 {
-		suites = limitTestCases(suites, f)
 	}
 	return TestResultsResult{TestSuites: suites}, nil
 }
@@ -992,35 +995,6 @@ func TestCaseDisplayName(className, name string) string {
 	return className + "." + name
 }
 
-// limitTestCases keeps the first limit test cases in the order the server
-// applies its own limit in: all test cases of the build ranked together by
-// the sort, or in the order listed without one, ties keeping that order. It
-// drops the suites left without any.
-func limitTestCases(suites []TestSuite, f TestResultsFilter) []TestSuite {
-	var ranked []*TestCase
-	var collect func(suites []TestSuite)
-	collect = func(suites []TestSuite) {
-		for i := range suites {
-			for j := range suites[i].TestCases {
-				ranked = append(ranked, &suites[i].TestCases[j])
-			}
-			collect(suites[i].TestSuites)
-		}
-	}
-	collect(suites)
-
-	if f.SortBy != "" {
-		slices.SortStableFunc(ranked, func(a, b *TestCase) int {
-			return orderTestCases(*a, *b, f)
-		})
-	}
-	kept := map[*TestCase]bool{}
-	for _, tc := range ranked[:min(f.Limit, len(ranked))] {
-		kept[tc] = true
-	}
-	return keepTestCases(suites, kept)
-}
-
 // sortTestSuites orders the suites at every level by their first test case, as
 // the server does. The server sorts before the name filter, which runs on the
 // client and can change which test case comes first. Suites without test cases
@@ -1098,26 +1072,6 @@ func testStatusRank(status string) int {
 }
 
 var testStatusSortOrder = []string{"error", "failed", "skipped", "passed"}
-
-func keepTestCases(suites []TestSuite, kept map[*TestCase]bool) []TestSuite {
-	out := []TestSuite{}
-	for _, su := range suites {
-		cases := []TestCase{}
-		for i := range su.TestCases {
-			if kept[&su.TestCases[i]] {
-				cases = append(cases, su.TestCases[i])
-			}
-		}
-		nested := keepTestCases(su.TestSuites, kept)
-		if len(cases) == 0 && len(nested) == 0 {
-			continue
-		}
-		su.TestCases = cases
-		su.TestSuites = nested
-		out = append(out, su)
-	}
-	return out
-}
 
 // testIdentifierProperty is the test case property test reports use for the
 // test framework's own identifier.

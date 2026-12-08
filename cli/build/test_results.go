@@ -36,6 +36,7 @@ cover all of its test cases. --sort orders the suites at every level and the
 test cases within each suite. --limit keeps the first test cases of the whole
 build in that order, or in report order without --sort, so --sort duration
 --order desc --limit 20 lists the 20 slowest test cases, under their suites.
+With --name, --limit needs --flat.
 
 --flat lists the test cases as one list instead, in that order, each with the
 suites it is nested in: --flat --sort duration --order desc --limit 20 ranks
@@ -102,7 +103,7 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 	cmd.Flags().StringVar(&filter.SortBy, "sort", "", fmt.Sprintf("sort the suites at every level, and the test cases within each suite, or with --flat all test cases of the build, by: %s. name sorts on Class.name, ignoring case; status puts error first, then failed, skipped and passed", strings.Join(internalbuild.TestSortFields, ", ")))
 	cmd.Flags().StringVar(&filter.SortOrder, "order", "", fmt.Sprintf("direction of --sort: %s (default asc)", strings.Join(internalbuild.TestSortOrders, ", ")))
 	cmd.Flags().BoolVar(&flat, "flat", false, "list the test cases as one list instead of grouped by suite, with the suites each is nested in")
-	cmd.Flags().IntVar(&filter.Limit, "limit", 0, fmt.Sprintf("list at most this many test cases, the first ones in --sort order across all suites, up to %d (default: all)", internalbuild.MaxTestResultsLimit))
+	cmd.Flags().IntVar(&filter.Limit, "limit", 0, fmt.Sprintf("list at most this many test cases, the first ones in --sort order across all suites, up to %d (default: all); with --name, only with --flat", internalbuild.MaxTestResultsLimit))
 	cmdutil.AddAppFlag(cmd.Flags(), "app ID (or set BITRISE_APP_ID)")
 	cmd.Flags().StringP(cmdutil.FormatKey, "f", "", "Output format. Accepted: raw (default), json, yml")
 

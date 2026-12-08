@@ -1114,7 +1114,6 @@ func TestService_TestResults_SendsFilters(t *testing.T) {
 		{"sort", TestResultsFilter{SortBy: "duration", SortOrder: "desc"}, url.Values{"sort_by": {"duration"}, "sort_order": {"desc"}}},
 		{"limit", TestResultsFilter{Limit: 20}, url.Values{"limit": {"20"}}},
 		{"name is matched on the client", TestResultsFilter{Name: "sso"}, url.Values{}},
-		{"limit with name is applied on the client", TestResultsFilter{Name: "sso", Limit: 20, Statuses: []string{"error"}}, url.Values{"status": {"error"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1140,12 +1139,6 @@ func TestService_TestResults_NameFilter(t *testing.T) {
 		{"matches class name case-insensitively", TestResultsFilter{Name: "ssotests"}, []string{"SSO/testSAML"}},
 		{"matches name", TestResultsFilter{Name: "PASSWORD"}, []string{"LoginTests/testWrongPassword"}},
 		{"matches the name as listed", TestResultsFilter{Name: "SSOTests.testSAML"}, []string{"SSO/testSAML"}},
-		{"limit applies after it", TestResultsFilter{Name: "test", Limit: 2}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword"}},
-		{"limit without a sort keeps the cases listed first", TestResultsFilter{Name: "test", Limit: 4}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword", "LoginTests/testRetry", "SSO/testSAML"}},
-		{"limit ranks a nested suite's cases with its parent's", TestResultsFilter{Name: "test", SortBy: "duration", Limit: 2}, []string{"LoginTests/testOK", "SSO/testSAML"}},
-		{"limit ranks by status, ties in the order listed", TestResultsFilter{Name: "test", SortBy: "status", Limit: 3}, []string{"LoginTests/testOK", "LoginTests/testWrongPassword", "SSO/testSAML"}},
-		{"descending limit keeps ties in the order listed", TestResultsFilter{Name: "test", SortBy: "status", SortOrder: "desc", Limit: 1}, []string{"LoginTests/testOK"}},
-		{"limit ranks by class name and name", TestResultsFilter{Name: "test", SortBy: "name", SortOrder: "desc", Limit: 1}, []string{"SSO/testSAML"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1185,6 +1178,7 @@ func TestService_TestResults_RejectsInvalidFilters(t *testing.T) {
 		{TestResultsFilter{SortOrder: "desc"}, "a sort order needs a sort field"},
 		{TestResultsFilter{Limit: -1}, "limit must be between 0 (all) and 1000"},
 		{TestResultsFilter{Limit: 1001}, "limit must be between 0 (all) and 1000"},
+		{TestResultsFilter{Name: "sso", Limit: 20}, "a limit with a name filter is only supported on the flat list of test cases"},
 	}
 	for _, tt := range tests {
 		_, err := svc.TestResults(context.Background(), "my-app", "b-1", tt.filter)
@@ -1254,10 +1248,6 @@ func TestService_TestResults_NameFilterKeepsSuitesSorted(t *testing.T) {
 	got, err := svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "match", SortBy: "duration"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Q/match4", "P/match1", "N2/match3", "N1/match2"}, testCasePaths(got.TestSuites))
-
-	got, err = svc.TestResults(context.Background(), "my-app", "b-1", TestResultsFilter{Name: "match", SortBy: "duration", Limit: 2})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"Q/match4", "N2/match3"}, testCasePaths(got.TestSuites))
 }
 
 func TestService_TestCases(t *testing.T) {
