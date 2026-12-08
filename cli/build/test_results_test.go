@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -194,6 +193,9 @@ error    SSOTests.testSAML  300ms  in: LoginTests › SSO
   crashed
 
 3 test cases shown.
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `, out.String())
 }
 
@@ -205,7 +207,7 @@ func TestTestResultsCmd_FlatWithoutFilters(t *testing.T) {
 	cmd, out := newTestTestResultsCmd(t, srv.URL)
 	cmd.SetArgs([]string{"build-1", "--app", "my-app", "--flat"})
 	require.NoError(t, cmd.Execute())
-	assert.True(t, strings.HasSuffix(out.String(), "\n3 test cases.\n"), out.String())
+	assert.Contains(t, out.String(), "\n3 test cases.\n")
 
 	srv = newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"test_cases": []}`))
@@ -248,6 +250,9 @@ failed   LoginTests.testWrongPassword  1.1s  in: LoginTests
   boom
 
 2 test cases.
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `},
 	}
 	for _, tt := range tests {

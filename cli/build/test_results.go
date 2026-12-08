@@ -84,7 +84,7 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 					return err
 				}
 				return output.Render(cmd.OutOrStdout(), output.Format, res, func(w io.Writer, res internalbuild.TestCasesResult) error {
-					return printTestCasesText(w, res, filter)
+					return printTestCasesText(w, res, filter, appSlug, args[0])
 				})
 			}
 
@@ -169,17 +169,15 @@ func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filt
 		fmt.Fprintf(&b, "\nTotal: %s\n", testCounts(total.TestCount, total.FailureCount, total.ErrorCount, total.SkippedCount, total.DurationMS))
 	}
 	if shown > 0 {
-		fmt.Fprintf(&b, "\n%s\n%s\n",
-			s.Dim.Render("Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:"),
-			s.Dim.Render(fmt.Sprintf("  bitrise app quarantined-tests add --app %s --build %s --name NAME", appSlug, buildSlug)))
+		writeQuarantineHint(&b, s, appSlug, buildSlug)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
 // printTestCasesText renders one line per test case, in the order listed, with
-// the suites it is nested in.
-func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter internalbuild.TestResultsFilter) error {
+// the suites it is nested in. A footer shows how to quarantine one of them.
+func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter internalbuild.TestResultsFilter, appSlug, buildSlug string) error {
 	if len(res.Items) == 0 {
 		_, err := fmt.Fprintln(w, noTestCasesMessage(filter))
 		return err
@@ -199,8 +197,15 @@ func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter i
 	} else {
 		fmt.Fprintf(&b, "\n%d %s.\n", len(res.Items), noun)
 	}
+	writeQuarantineHint(&b, s, appSlug, buildSlug)
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func writeQuarantineHint(b *strings.Builder, s style.Styles, appSlug, buildSlug string) {
+	fmt.Fprintf(b, "\n%s\n%s\n",
+		s.Dim.Render("Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:"),
+		s.Dim.Render(fmt.Sprintf("  bitrise app quarantined-tests add --app %s --build %s --name NAME", appSlug, buildSlug)))
 }
 
 func noTestCasesMessage(filter internalbuild.TestResultsFilter) string {
