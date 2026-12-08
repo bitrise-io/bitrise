@@ -29,6 +29,10 @@ that ran more than once, the messages of its failed runs are listed too.
 Each test case also lists the test suites it belongs to, which can differ from
 where it is nested, and the identifier its test report gives it, if any.
 
+A quarantine matches a test case by those exact suites, its name and class
+name, or by its identifier. 'bitrise app quarantined-tests add --build
+BUILD_ID --name NAME' looks them up in the build, with NAME as listed here.
+
 Test results are available once the build has finished, and only if the plan
 of the app's workspace includes test reports. Filters narrow the test cases
 listed, and suites left without any are left out; a suite's counts always
@@ -80,7 +84,7 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 					return err
 				}
 				return output.Render(cmd.OutOrStdout(), output.Format, res, func(w io.Writer, res internalbuild.TestCasesResult) error {
-					return printTestCasesText(w, res, filter)
+					return printTestCasesText(w, res, filter, appSlug, args[0])
 				})
 			}
 
@@ -90,7 +94,7 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 			}
 
 			return output.Render(cmd.OutOrStdout(), output.Format, res, func(w io.Writer, res internalbuild.TestResultsResult) error {
-				return printTestResultsText(w, res, filter)
+				return printTestResultsText(w, res, filter, appSlug, args[0])
 			})
 		},
 	}
@@ -122,8 +126,9 @@ BUILD_ID belongs to an app: pass --app ID, or set BITRISE_APP_ID (or run
 
 // printTestResultsText renders the suites as an indented tree: each suite
 // with its totals, then its test cases, then its child suites. Messages can
-// span lines, so they go under their test case rather than in a column.
-func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filter internalbuild.TestResultsFilter) error {
+// span lines, so they go under their test case rather than in a column. A
+// footer shows how to quarantine one of the test cases listed.
+func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filter internalbuild.TestResultsFilter, appSlug, buildSlug string) error {
 	if len(res.TestSuites) == 0 {
 		_, err := fmt.Fprintln(w, noTestCasesMessage(filter))
 		return err
@@ -163,13 +168,16 @@ func printTestResultsText(w io.Writer, res internalbuild.TestResultsResult, filt
 	} else {
 		fmt.Fprintf(&b, "\nTotal: %s\n", testCounts(total.TestCount, total.FailureCount, total.ErrorCount, total.SkippedCount, total.DurationMS))
 	}
+	if shown > 0 {
+		writeQuarantineHint(&b, s, appSlug, buildSlug)
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
 // printTestCasesText renders one line per test case, in the order listed, with
-// the suites it is nested in.
-func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter internalbuild.TestResultsFilter) error {
+// the suites it is nested in. A footer shows how to quarantine one of them.
+func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter internalbuild.TestResultsFilter, appSlug, buildSlug string) error {
 	if len(res.Items) == 0 {
 		_, err := fmt.Fprintln(w, noTestCasesMessage(filter))
 		return err
@@ -189,8 +197,15 @@ func printTestCasesText(w io.Writer, res internalbuild.TestCasesResult, filter i
 	} else {
 		fmt.Fprintf(&b, "\n%d %s.\n", len(res.Items), noun)
 	}
+	writeQuarantineHint(&b, s, appSlug, buildSlug)
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func writeQuarantineHint(b *strings.Builder, s style.Styles, appSlug, buildSlug string) {
+	fmt.Fprintf(b, "\n%s\n%s\n",
+		s.Dim.Render("Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:"),
+		s.Dim.Render(fmt.Sprintf("  bitrise app quarantined-tests add --app %s --build %s --name NAME", appSlug, buildSlug)))
 }
 
 func noTestCasesMessage(filter internalbuild.TestResultsFilter) string {

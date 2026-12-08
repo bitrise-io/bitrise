@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -42,6 +41,9 @@ func TestTestResultsCmd_HappyPath(t *testing.T) {
 Empty  0 tests, 0 failed, 0 errors, 0 skipped, 0s
 
 Total: 4 tests, 1 failed, 1 errors, 0 skipped, 2.8s
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `, out.String())
 }
 
@@ -191,6 +193,9 @@ error    SSOTests.testSAML  300ms  in: LoginTests › SSO
   crashed
 
 3 test cases shown.
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `, out.String())
 }
 
@@ -202,7 +207,7 @@ func TestTestResultsCmd_FlatWithoutFilters(t *testing.T) {
 	cmd, out := newTestTestResultsCmd(t, srv.URL)
 	cmd.SetArgs([]string{"build-1", "--app", "my-app", "--flat"})
 	require.NoError(t, cmd.Execute())
-	assert.True(t, strings.HasSuffix(out.String(), "\n3 test cases.\n"), out.String())
+	assert.Contains(t, out.String(), "\n3 test cases.\n")
 
 	srv = newFakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"test_cases": []}`))
@@ -235,6 +240,9 @@ func TestTestResultsCmd_SingleRunMessages(t *testing.T) {
     boom
 
 Total: 2 tests, 1 failed, 0 errors, 0 skipped, 2.4s
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `},
 		{"flat", []string{"--flat"}, flat, `passed   LoginTests.testRetry  1.3s  flaky  in: LoginTests
   run 1 failed: timeout
@@ -242,6 +250,9 @@ failed   LoginTests.testWrongPassword  1.1s  in: LoginTests
   boom
 
 2 test cases.
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `},
 	}
 	for _, tt := range tests {
