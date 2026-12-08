@@ -238,6 +238,9 @@ func TestTestResultsCmd_SingleRunMessages(t *testing.T) {
     boom
 
 Total: 2 tests, 1 failed, 0 errors, 0 skipped, 2.4s
+
+Quarantining a test case needs its exact suites, name and class name, or its identifier. To look them up in this build:
+  bitrise app quarantined-tests add --app my-app --build build-1 --name NAME
 `},
 		{"flat", []string{"--flat"}, flat, `passed   LoginTests.testRetry  1.3s  flaky  in: LoginTests
   run 1 failed: timeout
