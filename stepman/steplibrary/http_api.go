@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bitrise-io/stepman/internal/httpfetch"
 	"github.com/bitrise-io/stepman/models"
 	"github.com/bitrise-io/stepman/steplibrary/steplibindex"
 )
+
+// inventoryTimeout caps one inventory read, retries included. A server that
+// never answers gets only two attempts within it.
+const inventoryTimeout = 60 * time.Second
 
 // HTTPAPI fetches the V2 inventory (step_ids/latest/versions/step-info/step.json)
 // over HTTP from a base URL.
@@ -90,6 +95,9 @@ func (h *HTTPAPI) GetStepSourceDownloadLocations(ctx context.Context) ([]models.
 }
 
 func (h *HTTPAPI) fetchJSON(ctx context.Context, path string, dst any) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, inventoryTimeout)
+	defer cancel()
+
 	body, err := h.Fetcher.Get(ctx, h.BaseURL+path)
 	if err != nil {
 		return err

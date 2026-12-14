@@ -2,9 +2,13 @@ package steplibrary
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/bitrise-io/stepman/internal/httpfetch"
 
@@ -96,4 +100,27 @@ func TestHTTPAPI_fetchJSON_propagatesCloseError(t *testing.T) {
 	_, gotErr := api.GetAllStepIDs(t.Context())
 	require.Error(t, gotErr, "GetAllStepIDs")
 	require.ErrorIs(t, gotErr, closeErr, "close failure surfaces as the call error")
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPAPICapsEachInventoryRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var remaining time.Duration
+		fetcher := httpfetch.NewWithClient(&http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			deadline, ok := r.Context().Deadline()
+			if !ok {
+				return nil, errors.New("the request has no deadline")
+			}
+			remaining = time.Until(deadline)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"step_ids":[]}`))}, nil
+		})})
+
+		_, err := NewHTTPAPI("http://steplib.invalid", fetcher).GetAllStepIDs(t.Context())
+
+		require.NoError(t, err)
+		require.Equal(t, inventoryTimeout, remaining)
+	})
 }

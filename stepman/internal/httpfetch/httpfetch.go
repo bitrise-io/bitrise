@@ -2,6 +2,15 @@
 // Get plus an atomic Download (temp file in dest dir + rename). It's the
 // shared transport for stepman's V2 inventory fetches and precompiled
 // binary downloads.
+//
+// A stalled server fails the step instead of hanging the build:
+//
+//   - Each attempt waits at most DefaultResponseHeaderTimeout for the response
+//     headers. This catches a server that accepted the connection and went
+//     silent; the attempt is then retried like any other network error.
+//   - Transient failures (network errors, 5xx, 429) are retried with backoff.
+//   - A whole Download is capped at DefaultDownloadTimeout, retries and body
+//     included. Get streams, so its caller bounds it with a deadline on ctx.
 package httpfetch
 
 import (
@@ -15,21 +24,37 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "github.com/bartventer/httpcache/store/memcache"
 	"github.com/hashicorp/go-retryablehttp"
 )
 
-// Client streams or atomically downloads HTTP resources. Implementations
-// returned by NewClient retry transient failures on both Get and Download.
+const (
+	// DefaultResponseHeaderTimeout is how long one attempt waits for the
+	// server's response headers after the request is written.
+	DefaultResponseHeaderTimeout = 30 * time.Second
+	// DefaultDownloadTimeout caps one Download, retries and writing the body
+	// to disk included.
+	DefaultDownloadTimeout = 5 * time.Minute
+
+	// Retry policy, pinned so a retryablehttp upgrade cannot change the bounds.
+	retryMax     = 4
+	retryWaitMin = 1 * time.Second
+	retryWaitMax = 30 * time.Second
+)
+
+// Client streams or atomically downloads HTTP resources. Implementations in
+// this package retry transient failures.
 type Client interface {
 	// Get streams the body of url. The caller closes the returned reader.
-	// Non-2xx responses are returned as an error.
+	// Non-2xx responses are returned as an error. Nothing bounds a body that
+	// stalls mid-stream except a deadline on ctx.
 	Get(ctx context.Context, url string) (io.ReadCloser, error)
 	// Download fetches url and atomically writes it to destPath. Missing
 	// parent directories are created. A temp file is created alongside
 	// destPath and renamed on success so partial downloads never appear at
-	// the final path.
+	// the final path. The whole operation is capped at DefaultDownloadTimeout.
 	Download(ctx context.Context, destPath, url string) error
 	// DownloadWithHash behaves like Download but also verifies that the
 	// downloaded content's SHA256 digest, hex-encoded, matches expectedHash.
@@ -41,7 +66,7 @@ type Client interface {
 // Clients are a pair of caching and passthrough clients.
 // They share one connection pool, for performance.
 type Clients struct {
-	// Caching reads through a HTTP cache that honours Cache-Control and revalidates with ETags.
+	// Caching reads the inventory through a HTTP cache that honours Cache-Control and revalidates with ETags.
 	Caching Client
 	// Passthrough fetches step archives and precompiled executables, uncached.
 	Passthrough Client
@@ -62,24 +87,36 @@ type client struct {
 	httpClient *http.Client
 }
 
-// newRetryingClient returns an *http.Client that retries transient failures.
-func newRetryingClient(logger Logger) *http.Client {
+// newRetryingClient returns an *http.Client that retries transient failures,
+// each attempt waiting at most responseHeaderTimeout for the response headers.
+func newRetryingClient(logger Logger, responseHeaderTimeout time.Duration) *http.Client {
 	rc := retryablehttp.NewClient()
+	rc.HTTPClient.Transport.(*http.Transport).ResponseHeaderTimeout = responseHeaderTimeout
+	rc.RetryMax = retryMax
+	rc.RetryWaitMin = retryWaitMin
+	rc.RetryWaitMax = retryWaitMax
+	rc.Backoff = cappedBackoff
 	rc.Logger = &retryhttpLogger{l: logger}
 	rc.ErrorHandler = retryablehttp.PassthroughErrorHandler
 	return rc.StandardClient()
 }
 
+// cappedBackoff is retryablehttp's default backoff, except that a server's
+// Retry-After cannot stretch one wait past waitMax.
+func cappedBackoff(waitMin, waitMax time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	return min(retryablehttp.DefaultBackoff(waitMin, waitMax, attemptNum, resp), waitMax)
+}
+
 // NewClient returns a Client backed by a retryablehttp client.
 func NewClient(logger Logger) Client {
-	return &client{httpClient: newRetryingClient(logger)}
+	return &client{httpClient: newRetryingClient(logger, DefaultResponseHeaderTimeout)}
 }
 
 // NewCachingClient returns a caching and a passthrough Client. Both run over the
 // same retrying transport, so they share one connection pool.
 func NewCachingClient(logger Logger) (Clients, error) {
 	// The cache is layered above the retries, so a 500 is retried before it is stored.
-	passthrough := newRetryingClient(logger)
+	passthrough := newRetryingClient(logger, DefaultResponseHeaderTimeout)
 	caching, err := NewCachingWithClient(logger, passthrough)
 	if err != nil {
 		return Clients{}, err
@@ -164,6 +201,9 @@ func (c *client) DownloadWithHash(ctx context.Context, destPath, url, expectedHa
 // digest (hex-encoded) is verified against it before the rename, so a
 // mismatched or partial file never lands at destPath.
 func (c *client) download(ctx context.Context, destPath, url, expectedHash string) error {
+	ctx, cancel := context.WithTimeout(ctx, DefaultDownloadTimeout)
+	defer cancel()
+
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return fmt.Errorf("create dest dir for %s: %w", destPath, err)
 	}
