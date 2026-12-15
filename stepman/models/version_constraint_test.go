@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/bitrise-io/go-utils/pointers"
-	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -349,9 +348,7 @@ func Test_latestMatchingStepVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, got1 := latestMatchingStepVersion(tt.requiredVersion, tt.stepVersions)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("latestMatchingRequiredVersion() got = %+v, want +%v,\n Diff: %s", got, tt.want, cmp.Diff(tt.want1, got))
-			}
+			assert.Equal(t, tt.want, got)
 			if got1 != tt.want1 {
 				t.Errorf("latestMatchingRequiredVersion() got1 = %v, want %v", got1, tt.want1)
 			}

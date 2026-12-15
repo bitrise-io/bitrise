@@ -1,10 +1,9 @@
 package models
 
 import (
-	"reflect"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
 )
 
 func Test_castRecursiveToMapStringInterface(t *testing.T) {
@@ -100,9 +99,7 @@ func Test_castRecursiveToMapStringInterface(t *testing.T) {
 				t.Errorf("castRecursiveToMapStringInterface() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("castRecursiveToMapStringInterface() = %v, want %v, \n Diff %v", got, tt.want, cmp.Diff(got, tt.want))
-			}
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

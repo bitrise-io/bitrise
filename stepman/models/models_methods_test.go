@@ -1,13 +1,12 @@
 package models
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
 	envmanModels "github.com/bitrise-io/envman/v2/models"
 	"github.com/bitrise-io/go-utils/pointers"
-	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -556,9 +555,7 @@ func TestStepCollectionModel_GetStepVersion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			collection := tt.collection
 			got, got1, got2 := collection.GetStepVersion(tt.args.id, tt.args.version)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("StepCollectionModel.GetStepVersion() got = %+v, want %+v, \n Diff: %s", got, tt.want, cmp.Diff(tt.want, got))
-			}
+			assert.Equal(t, tt.want, got)
 			if got1 != tt.want1 {
 				t.Errorf("StepCollectionModel.GetStepVersion() got1 = %v, want %v", got1, tt.want1)
 			}
