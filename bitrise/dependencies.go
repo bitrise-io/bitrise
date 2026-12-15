@@ -10,13 +10,13 @@ import (
 	"github.com/bitrise-io/bitrise/v3/log"
 	"github.com/bitrise-io/bitrise/v3/plugins"
 	"github.com/bitrise-io/bitrise/v3/progress"
+	stepmanModels "github.com/bitrise-io/bitrise/v3/stepman/models"
 	"github.com/bitrise-io/bitrise/v3/tools"
 	"github.com/bitrise-io/bitrise/v3/utils"
 	"github.com/bitrise-io/go-utils/colorstring"
 	"github.com/bitrise-io/go-utils/command"
 	"github.com/bitrise-io/go-utils/retry"
 	"github.com/bitrise-io/goinp/goinp"
-	stepmanModels "github.com/bitrise-io/stepman/models"
 	ver "github.com/hashicorp/go-version"
 )
 
