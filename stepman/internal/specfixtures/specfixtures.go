@@ -2,11 +2,10 @@
 // steplib steplibindex/indexgen packages — currently a small sample steplib clone
 // exposed as an fs.FS.
 //
-// It lives under internal/ so only this module can import it (consumers of the
-// stepman module never see it), and it serves the fixtures via //go:embed so any
-// package's tests can reach them regardless of the test's working directory —
-// unlike a per-package testdata/ dir, which is only conveniently reachable from
-// its own package.
+// It lives under stepman/internal/ so only stepman packages can import it, and
+// it serves the fixtures via //go:embed so any package's tests can reach them
+// regardless of the test's working directory, unlike a per-package testdata/
+// dir, which is only conveniently reachable from its own package.
 package specfixtures
 
 import (

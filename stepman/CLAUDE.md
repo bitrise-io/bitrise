@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Stepman is the tool behind Bitrise steps: it allows submitting new steps to the step library, as well as running steps in a workflow. It's a Go library primarily (imported by the Bitrise CLI), but it also has a CLI interface for step management and sharing.
+Stepman is the tool behind Bitrise steps: it allows submitting new steps to the step library, as well as running steps in a workflow. It lives in the Bitrise CLI repo as packages of the CLI module, and it also has its own CLI interface for step management and sharing.
 
 ## Architecture
 
@@ -25,13 +25,16 @@ Precompiled step executables (skip building from source) are controlled by `Opti
 
 ## Development Commands
 
-This is a standard Go project, use standard Go tooling for development tasks.
+Build, test and lint from the CLI repo root, as the root `CLAUDE.md` describes. There is no separate `go.mod`, `bitrise.yml` or release.
 
-`bitrise.yml` contains the tasks and workflows that run in CI
+`go test ./...` skips `_tests/` and the `integration`-tagged tests. Run them from the repo root:
 
-## Releasing
-
-Pushing a `vX.Y.Z` git tag on `master` triggers the release: the Tooling Control Center Bitrise project runs the `binary-tool-release` workflow (Goreleaser), builds binaries, and creates a GitHub release. Consumers (e.g. the Bitrise CLI) then bump the module version. Note: `v0.22.0` is a poisoned tag serving a stale API — never depend on it; use `v0.23.0+`.
+```
+go build -o /tmp/stepman ./stepman
+PR="" PULL_REQUEST_ID="" INTEGRATION_TEST_BINARY_PATH=/tmp/stepman go test ./stepman/_tests/integration/...
+go test -tags integration ./stepman/steplibrary/indexgen/...
+go test -tags integration -timeout 30m ./stepman/_tests/activation/...
+```
 
 ## Coding preferences
 
