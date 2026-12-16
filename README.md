@@ -1,13 +1,21 @@
 # Bitrise CLI
 
-Bitrise CLI is the workflow runner that powers [Bitrise](https://bitrise.io/) builds. It's the component that runs inside build machines and execute steps defined in `bitrise.yml`.
+Bitrise CLI is the workflow runner that powers [Bitrise](https://bitrise.io/) builds: it runs inside the build machines and executes the steps defined in `bitrise.yml`. It is also a client for your Bitrise account, so you can work with projects, builds and configs from a terminal, a script or an AI agent.
 
-It's also useful as a standalone dev tool in your local environment. You can:
+On your own machine, you can:
 
-- quickly validate your `bitrise.yml` changes before pushing a commit (`bitrise yml validate`)
-- run CI workflows locally (`bitrise local run workflow_name`)
-- run the workflow editor in `localhost` and edit your configs and pipelines visually (`bitrise :workflow-editor`)
-- perform various other tasks (for a full list run `bitrise help`)
+- validate your `bitrise.yml` changes before pushing a commit (`bitrise yml validate`)
+- run CI workflows (`bitrise local run workflow_name`)
+- edit your configs and pipelines visually in the workflow editor on `localhost` (`bitrise :workflow-editor`)
+
+On your Bitrise account, without opening the website, you can:
+
+- start a build and follow it until it finishes (`bitrise build trigger --workflow primary --watch`)
+- find out why a build failed (`bitrise build steps`, `bitrise build log`, `bitrise build test-results`)
+- download and upload the `bitrise.yml` stored on Bitrise (`bitrise yml get`, `bitrise yml update`)
+- call any [Bitrise API](https://docs.bitrise.io/en/bitrise-api/api-reference/bitrise-api) endpoint with your saved token (`bitrise api`)
+
+The [Bitrise CLI overview](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/bitrise-cli-overview) describes the command groups.
 
 ## Install
 
@@ -22,27 +30,45 @@ There are multiple ways to install Bitrise CLI:
 - Download a pre-built binary from the [releases](https://github.com/bitrise-io/bitrise/releases) page
 - There might be other [community-maintained packages](https://repology.org/project/bitrise/versions)
 
-You can enable shell completion for the `bitrise local run` command: [https://blog.bitrise.io/workflow-id-completion](https://blog.bitrise.io/workflow-id-completion)
+[Installing and updating the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/installing-and-updating-the-bitrise-cli) covers the details, including `bitrise local setup` and `bitrise update`.
+
+Shell completion for commands and flags: run `bitrise completion bash|zsh|fish|powershell` and follow the instructions in its `--help`. To also complete workflow IDs after `bitrise local run`, see [this blog post](https://blog.bitrise.io/workflow-id-completion).
 
 ### Building from source
 
-Set up the right Go version indicated by the `go.mod` file, then run `go install .`
+Install the Go version given in `go.mod`, then run `go install .`
+
+## Getting started
+
+- Sign in with `bitrise auth login`, or set `BITRISE_TOKEN`: [Authenticating with the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/authenticating-with-the-bitrise-cli)
+- Set a default workspace and app, or pin them for a repository with `.bitrise-cli.yml`: [Configuring the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/configuring-the-bitrise-cli)
+- Run a workflow on your machine: [Running your first local build with the CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/running-your-first-local-build-with-the-cli)
 
 ## Documentation
 
-CLI documentation is part of the main [Bitrise docs](https://devcenter.bitrise.io). Relevant sections:
+CLI documentation is part of the main [Bitrise docs](https://docs.bitrise.io).
 
-- [Workflows and Pipelines](https://devcenter.bitrise.io/en/steps-and-workflows.html)
-- [Bitrise CLI local use](https://devcenter.bitrise.io/en/bitrise-cli.html)
+Working with your Bitrise account:
 
-## Tutorials and Examples
+- [Bitrise CLI overview](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/bitrise-cli-overview): selecting the workspace and project, output formats, pagination, errors and exit codes, `bitrise api`
+- [Authenticating with the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/authenticating-with-the-bitrise-cli)
+- [Configuring the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/configuring-the-bitrise-cli)
+- [Adding a new project from a CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/adding-a-new-project-from-a-cli)
+- [Managing builds with the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/managing-builds-with-the-bitrise-cli)
+- [Working with bitrise.yml via the Bitrise CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/working-with-bitrise-yml-via-the-bitrise-cli)
+- [Bitrise RDE CLI](https://docs.bitrise.io/en/bitrise-rde/rde-options/bitrise-rde-cli)
+- [Bitrise API reference](https://docs.bitrise.io/en/bitrise-api/api-reference/bitrise-api)
 
-You can find examples in the [\_examples](https://github.com/bitrise-io/bitrise/tree/master/_examples) folder.
+Running workflows locally:
 
-If you're getting started you should start with [\_examples/tutorials](https://github.com/bitrise-io/bitrise/tree/master/_examples/tutorials),
-this should guide you through the basics, while you'll already use `bitrise` (requires installed `bitrise`).
+- [Running your first local build with the CLI](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/running-your-first-local-build-with-the-cli)
+- [Initializing a Bitrise project locally](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/initializing-a-bitrise-project-locally)
+- [Managing secrets locally](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/managing-secrets-locally)
+- [Installing and upgrading the offline Workflow Editor](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/installing-and-upgrading-the-offline-workflow-editor)
+- [Configuring tool versions](https://docs.bitrise.io/en/bitrise-ci/configure-builds/configuring-build-settings/configuring-tool-versions)
+- [Workflows](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/workflows/workflows-overview)
 
-You can find a complete iOS sample project at: https://github.com/bitrise-io/sample-apps-ios-with-bitrise-yml
+The [command reference](docs/cli/bitrise.md) lists the commands and their flags. It is generated from the same help text that `bitrise <command> --help` prints.
 
 ## Commands
 
@@ -207,26 +233,32 @@ You can find a complete iOS sample project at: https://github.com/bitrise-io/sam
 
 <!-- commands-overview:end -->
 
-## Tooling support & JSON output format
+## Scripting
 
-`bitrise` CLI commands support a `--format=[format]` parameter.
-This is intended mainly for tooling support, by adding `--format=json` you'll
-get a JSON formatted output on Standard Output.
+Commands that print data accept `--format raw|json|yml`. To change the default for every command, set `BITRISE_OUTPUT` or the `output` config key:
 
-Every error, warning etc. message will go to StdErr; and on the StdOut
-you should only get the valid JSON output.
+```bash
+bitrise build view <build-id> --app <app-id> --format json | jq -r '.status'
+```
 
-An example calling the `version` command:
+Only the result is printed to standard output. Errors go to standard error, starting with `Error:`, and the command exits with code 1. Errors aren't printed as JSON, even with `--format json`. The [overview](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/bitrise-cli-overview) describes output formats, pagination and exit codes in detail.
 
-`$ bitrise version --format=json`
+## Agents
 
-Will print `{"version":"1.2.4"}` to the Standard Output (StdOut).
+Advice for AI coding agents and other non-interactive callers:
+
+- Pass `--ci` so no command waits for input, and `--no-color` (or set `NO_COLOR=1`) to keep ANSI escape codes out of the output. Commands that ask for confirmation, such as `app quarantined-tests remove` and `rde session delete-terminated`, need `--yes` under `--ci`.
+- Authenticate without a browser: set `BITRISE_TOKEN`, or pipe a token into `bitrise auth login`. Set `BITRISE_APP_ID` and `BITRISE_WORKSPACE_ID`, or commit a `.bitrise-cli.yml`, so commands don't need `--app` and `--workspace` every time.
+- Set `BITRISE_OUTPUT=json` once, or pass `--format json` per command, and pick fields with `jq`. Use `-q` to drop non-error diagnostics from standard error.
+- Build logs and test reports are large, so let the CLI filter them before they reach the context window:
+  - `bitrise build steps <build-id> --status failed` shows which steps broke a build.
+  - `bitrise build log <build-id> --step-status failed --tail 200` prints only the end of the failed steps' logs. `--step-id` and `--step-uuid` (the `id` field of `build steps --format json`) narrow it further.
+  - `bitrise build test-results <build-id> --status failed,error --flat --limit 50` lists only the failing test cases. `--name`, `--suite` and `--flaky` filter more.
+  - `bitrise build list --status failed --branch main --limit 10` finds recent failures. Page with `--cursor` and the `next_cursor` field, and use `--all` only when you need every page.
+- `bitrise build trigger --wait` blocks until the build finishes and exits with code 1 if it fails. `--watch` and `bitrise build watch` stream the full log; with `--wait`, fetch the filtered log afterwards.
+- `bitrise api` reaches endpoints that have no command, and `--all` merges every page of a list.
+- `bitrise <command> --help` and the [command reference](docs/cli/bitrise.md) match the installed version.
 
 ## Share your Step
 
-You can use your own Step as you can see in the `_examples`, even if it's
-not yet committed into a repository, or from a repository directly.
-
-If you would like to share your awesome Step with others
-you can do so by calling `bitrise step share` and then following the
-guide it prints.
+Start with [Developing a new Step](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/developing-your-own-bitrise-step/developing-a-new-step). To publish your Step to the Bitrise StepLib, run `bitrise step share start` and follow the guide it prints, or read [Sharing Steps with all Bitrise users](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/developing-your-own-bitrise-step/sharing-steps-with-all-bitrise-users).
