@@ -235,21 +235,21 @@ The [command reference](docs/cli/bitrise.md) lists the commands and their flags.
 
 ## Scripting
 
-Commands that print data accept `--format raw|json|yml`. To change the default for every command, set `BITRISE_OUTPUT` or the `output` config key:
+Commands that print data accept `--format raw|json|yml`, and most of them take their default from `BITRISE_OUTPUT` or the `output` config key. `local workflows` and `plugin list/info` ignore that default and only print JSON with an explicit `--format json`. `bitrise api` prints the response body as it is and has no `--format` flag.
 
 ```bash
 bitrise build view <build-id> --app <app-id> --format json | jq -r '.status'
 ```
 
-Only the result is printed to standard output. Errors go to standard error, starting with `Error:`, and the command exits with code 1. Errors aren't printed as JSON, even with `--format json`. The [overview](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/bitrise-cli-overview) describes output formats, pagination and exit codes in detail.
+A failing command exits with a non-zero code. Most commands print the error to standard error, starting with `Error:`, and nothing to standard output. A few also report the failure on standard output: `yml validate` and `local workflows` print their errors in the requested format, and `bitrise api` prints the API's error response before exiting with code 1. The [overview](https://docs.bitrise.io/en/bitrise-ci/bitrise-cli/bitrise-cli-overview) describes output formats, pagination and exit codes in detail.
 
 ## Agents
 
 Advice for AI coding agents and other non-interactive callers:
 
-- Pass `--ci` so no command waits for input, and `--no-color` (or set `NO_COLOR=1`) to keep ANSI escape codes out of the output. Commands that ask for confirmation, such as `app quarantined-tests remove` and `rde session delete-terminated`, need `--yes` under `--ci`.
-- Authenticate without a browser: set `BITRISE_TOKEN`, or pipe a token into `bitrise auth login`. Set `BITRISE_APP_ID` and `BITRISE_WORKSPACE_ID`, or commit a `.bitrise-cli.yml`, so commands don't need `--app` and `--workspace` every time.
-- Set `BITRISE_OUTPUT=json` once, or pass `--format json` per command, and pick fields with `jq`. Use `-q` to drop non-error diagnostics from standard error.
+- Give every input explicitly, through flags, environment variables or piped standard input, because a command run in a terminal can still prompt. Pass `--ci` to signal that no one is there to answer, and `--no-color` (or set `NO_COLOR=1`) to keep ANSI escape codes out of the output. Commands that ask for confirmation, such as `app quarantined-tests remove` and `rde session delete-terminated`, need `--yes` under `--ci`.
+- Authenticate without a browser: set `BITRISE_TOKEN`, or pipe a token into `bitrise auth login --with-token`. Set `BITRISE_APP_ID` and `BITRISE_WORKSPACE_ID`, or commit a `.bitrise-cli.yml`, so commands don't need `--app` and `--workspace` every time.
+- Set `BITRISE_OUTPUT=json` once, or pass `--format json` per command, and pick fields with `jq`. `-q` drops most non-error diagnostics, but `build trigger --wait/--watch` and `build watch` still write progress and logs to standard error.
 - Build logs and test reports are large, so let the CLI filter them before they reach the context window:
   - `bitrise build steps <build-id> --status failed` shows which steps broke a build.
   - `bitrise build log <build-id> --step-status failed --tail 200` prints only the end of the failed steps' logs. `--step-id` and `--step-uuid` (the `id` field of `build steps --format json`) narrow it further.
@@ -261,4 +261,4 @@ Advice for AI coding agents and other non-interactive callers:
 
 ## Share your Step
 
-Start with [Developing a new Step](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/developing-your-own-bitrise-step/developing-a-new-step). To publish your Step to the Bitrise StepLib, run `bitrise step share start` and follow the guide it prints, or read [Sharing Steps with all Bitrise users](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/developing-your-own-bitrise-step/sharing-steps-with-all-bitrise-users).
+Start with [Developing a new Step](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/developing-your-own-bitrise-step/developing-a-new-step). To publish your Step to the Bitrise StepLib, run `bitrise step share`, which walks you through the whole flow, or read [Sharing Steps with all Bitrise users](https://docs.bitrise.io/en/bitrise-ci/workflows-and-pipelines/developing-your-own-bitrise-step/sharing-steps-with-all-bitrise-users).
