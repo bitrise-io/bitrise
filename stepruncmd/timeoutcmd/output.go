@@ -19,6 +19,15 @@ type commandOutput struct {
 // from them to the original writers. Like exec.Cmd, it uses one pipe for both
 // when they are the same writer, which keeps their lines in order.
 func copyOutput(cmd *exec.Cmd) (commandOutput, error) {
+	// exec.Cmd sends a nil writer's output to the null device; io.Copy would
+	// panic on the first write to it.
+	if cmd.Stdout == nil {
+		cmd.Stdout = io.Discard
+	}
+	if cmd.Stderr == nil {
+		cmd.Stderr = io.Discard
+	}
+
 	dests := []io.Writer{cmd.Stdout}
 	if !sameWriter(cmd.Stdout, cmd.Stderr) {
 		dests = append(dests, cmd.Stderr)

@@ -30,6 +30,21 @@ func TestStart_DoesNotWaitForAProcessLeftBehind(t *testing.T) {
 	require.Equal(t, "started\n", out.String())
 }
 
+func TestStart_DiscardsOutputWithoutAWriter(t *testing.T) {
+	cmd := New("", "bash", "-c", "echo out; echo err >&2")
+
+	require.NoError(t, cmd.Start())
+}
+
+func TestStart_DiscardsStderrWithoutAWriter(t *testing.T) {
+	var out bytes.Buffer
+	cmd := New("", "bash", "-c", "echo out; echo err >&2")
+	cmd.SetStandardIO(nil, &out, nil)
+
+	require.NoError(t, cmd.Start())
+	require.Equal(t, "out\n", out.String())
+}
+
 // slowWriter delays each write, standing in for a log pipeline that falls behind.
 type slowWriter struct {
 	delay time.Duration
