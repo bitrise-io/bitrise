@@ -247,7 +247,7 @@ A failing command exits with a non-zero code. Most commands print the error to s
 
 Advice for AI coding agents and other non-interactive callers:
 
-- Give every input explicitly, through flags, environment variables or piped standard input, because a command run in a terminal can still prompt. Pass `--ci` to signal that no one is there to answer, and `--no-color` (or set `NO_COLOR=1`) to keep ANSI escape codes out of the output. Commands that ask for confirmation, such as `app quarantined-tests remove` and `rde session delete-terminated`, need `--yes` under `--ci`.
+- Give every input explicitly, through flags, environment variables or piped standard input, because a command run in a terminal can still prompt. Pass `--ci` to signal that no one is there to answer, and `--no-color` (or set `NO_COLOR=1`) to keep ANSI escape codes out of the CLI's own output. Build logs keep the colors the steps printed, and `local run` output stays colored. Commands that ask for confirmation, such as `app quarantined-tests remove` and `rde session delete-terminated`, need `--yes` under `--ci`.
 - Authenticate without a browser: set `BITRISE_TOKEN`, or pipe a token into `bitrise auth login --with-token`. Set `BITRISE_APP_ID` and `BITRISE_WORKSPACE_ID`, or commit a `.bitrise-cli.yml`, so commands don't need `--app` and `--workspace` every time.
 - Set `BITRISE_OUTPUT=json` once, or pass `--format json` per command, and pick fields with `jq`. `-q` drops most non-error diagnostics, but `build trigger --wait/--watch` and `build watch` still write progress and logs to standard error.
 - Build logs and test reports are large, so let the CLI filter them before they reach the context window:
@@ -255,7 +255,7 @@ Advice for AI coding agents and other non-interactive callers:
   - `bitrise build log <build-id> --step-status failed --tail 200` prints only the end of the failed steps' logs. `--step-id` and `--step-uuid` (the `id` field of `build steps --format json`) narrow it further.
   - `bitrise build test-results <build-id> --status failed,error --flat --limit 50` lists only the failing test cases. `--name`, `--suite` and `--flaky` filter more.
   - `bitrise build list --status failed --branch main --limit 10` finds recent failures. Page with `--cursor` and the `next_cursor` field, and use `--all` only when you need every page.
-- `bitrise build trigger --wait` blocks until the build finishes and exits with code 1 if it fails. `--watch` and `bitrise build watch` stream the full log; with `--wait`, fetch the filtered log afterwards.
+- `bitrise build trigger --wait` blocks until the build finishes and exits with code 1 if it fails. `--watch` and `bitrise build watch` stream the full log. After `--wait`, run `bitrise build log <build-id> --wait --step-status failed`: step logs are only available once the log is archived, a little after the build finishes, and `--wait` waits up to a minute for that.
 - `bitrise api` reaches endpoints that have no command, and `--all` merges every page of a list.
 - `bitrise <command> --help` and the [command reference](docs/cli/bitrise.md) match the installed version.
 
