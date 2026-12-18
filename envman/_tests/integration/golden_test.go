@@ -17,7 +17,7 @@ import (
 	"testing"
 
 	ver "github.com/hashicorp/go-version"
-	"github.com/pmezard/go-difflib/difflib"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 )
@@ -160,14 +160,7 @@ func compareSteps(t *testing.T, goldenPth string, want, got []goldenResult) {
 		if i >= len(got) {
 			args = w.Args
 		}
-		diff, _ := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-			A:        difflib.SplitLines(wantYML),
-			B:        difflib.SplitLines(gotYML),
-			FromFile: "want (" + goldenPth + ")",
-			ToFile:   "got",
-			Context:  3,
-		})
-		t.Errorf("step %d/%d differs: envman %s\n%s", i+1, len(want), strings.Join(args, " "), diff)
+		assert.Equal(t, wantYML, gotYML, "step %d/%d differs from %s: envman %s", i+1, len(want), goldenPth, strings.Join(args, " "))
 	}
 }
 
