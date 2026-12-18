@@ -141,7 +141,7 @@ func LatestTag() (*ver.Version, error) {
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			log.Warnf(err.Error())
+			log.Warnf("%s", err)
 		}
 	}()
 

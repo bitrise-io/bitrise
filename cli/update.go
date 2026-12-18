@@ -74,11 +74,11 @@ func runUpdate(cmd *cobra.Command) error {
 				return nil
 			}
 
-			logger.Printf(output)
+			logger.Printf("%s", output)
 			return err
 		}
 
-		logger.Printf(out.String())
+		logger.Printf("%s", out.String())
 		return nil
 	}
 
