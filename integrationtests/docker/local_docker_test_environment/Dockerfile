@@ -1,4 +1,4 @@
-FROM golang:1.25
+FROM golang:1.26
 
 # Install rsync + Docker prerequisites in single layer
 RUN apt-get update && \
