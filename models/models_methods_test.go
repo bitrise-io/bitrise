@@ -10,8 +10,8 @@ import (
 	"gopkg.in/yaml.v2"
 
 	envmanModels "github.com/bitrise-io/bitrise/v3/envman/models"
+	stepmanModels "github.com/bitrise-io/bitrise/v3/stepman/models"
 	"github.com/bitrise-io/go-utils/pointers"
-	stepmanModels "github.com/bitrise-io/stepman/models"
 	"github.com/stretchr/testify/require"
 )
 

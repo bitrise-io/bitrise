@@ -2,8 +2,8 @@
 
 One `bitrise` binary, two halves: the local workflow runner (`bitrise local run`,
 steps, tool provisioning, plugins) and the cloud commands (`app`, `build`, `stack`,
-`auth`, `config`, `user`, `workspace`, `yml`, `api`, `rde`, `purr`). Cobra only - the
-`urfave/cli` entry in `go.mod` is indirect and imported nowhere.
+`auth`, `config`, `user`, `workspace`, `yml`, `api`, `rde`, `purr`). Cobra only, apart
+from the in-repo `envman` and `stepman` CLIs, which use `urfave/cli`.
 
 ## Layering
 
@@ -16,7 +16,8 @@ internal/bitriseapi, internal/rdeapi, internal/webclient   HTTP clients
 An HTTP call or a business rule inside `cli/` is a review finding.
 
 Detail lives in nested files, loaded when you touch those trees: `cli/CLAUDE.md`,
-`internal/CLAUDE.md`, `cli/rde/CLAUDE.md`, `integrationtests/CLAUDE.md`.
+`internal/CLAUDE.md`, `cli/rde/CLAUDE.md`, `integrationtests/CLAUDE.md`,
+`stepman/CLAUDE.md`.
 
 ## Commands
 

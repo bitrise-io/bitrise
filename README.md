@@ -54,6 +54,11 @@ You can find a complete iOS sample project at: https://github.com/bitrise-io/sam
 |---|---|
 | [`app create`](docs/cli/bitrise_app_create.md) | Register a new app on Bitrise |
 | [`app list`](docs/cli/bitrise_app_list.md) | List apps the authenticated user can access |
+| [`app quarantined-tests add`](docs/cli/bitrise_app_quarantined-tests_add.md) | Add a test to quarantine |
+| [`app quarantined-tests list`](docs/cli/bitrise_app_quarantined-tests_list.md) | List the tests quarantined on an app |
+| [`app quarantined-tests remove`](docs/cli/bitrise_app_quarantined-tests_remove.md) | Remove a test from quarantine |
+| [`app quarantined-tests update`](docs/cli/bitrise_app_quarantined-tests_update.md) | Change the comment or scope of a quarantined test |
+| [`app quarantined-tests view`](docs/cli/bitrise_app_quarantined-tests_view.md) | Show a quarantined test |
 | [`app view`](docs/cli/bitrise_app_view.md) | Show details of a single app |
 
 ### [`auth`](docs/cli/bitrise_auth.md) — Manage the Bitrise access token
@@ -73,6 +78,7 @@ You can find a complete iOS sample project at: https://github.com/bitrise-io/sam
 | [`build log`](docs/cli/bitrise_build_log.md) | Print the build log |
 | [`build rebuild`](docs/cli/bitrise_build_rebuild.md) | Start a new build with the parameters of a finished build |
 | [`build steps`](docs/cli/bitrise_build_steps.md) | List a build's steps with their status and failure or skip reasons |
+| [`build test-results`](docs/cli/bitrise_build_test-results.md) | List a build's test suites and test cases with their results |
 | [`build trigger`](docs/cli/bitrise_build_trigger.md) | Start a new build |
 | [`build view`](docs/cli/bitrise_build_view.md) | Show details of a single build |
 | [`build watch`](docs/cli/bitrise_build_watch.md) | Stream logs for a running build |

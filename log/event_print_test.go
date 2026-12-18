@@ -1,10 +1,14 @@
 package log
 
 import (
+	"bytes"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bitrise-io/bitrise/v3/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLogMessageWidthIsAboveTheMinimumValue(t *testing.T) {
@@ -385,4 +389,21 @@ The "run_if" expression was: false`,
 			assert.Equal(t, test.expectedOutput, lines)
 		})
 	}
+}
+
+func TestBitriseStartedHeaderPrintsInvocationTimeInRFC3339(t *testing.T) {
+	var buf bytes.Buffer
+	logger := newLogger(LoggerOpts{
+		LoggerType: ConsoleLogger,
+		Writer:     &buf,
+		TimeProvider: func() time.Time {
+			return time.Date(2022, 10, 19, 7, 4, 2, 0, time.FixedZone("", -8*60*60))
+		},
+	})
+
+	logger.PrintBitriseStartedEvent(models.WorkflowRunPlan{})
+
+	lines := strings.Split(buf.String(), "\n")
+	require.GreaterOrEqual(t, len(lines), 2)
+	assert.Equal(t, "Invocation started at \x1b[36;1m2022-10-19T07:04:02-08:00\x1b[0m", lines[1])
 }
