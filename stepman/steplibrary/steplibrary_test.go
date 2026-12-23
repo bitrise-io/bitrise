@@ -76,9 +76,9 @@ func TestSteplib_getStepVersionInfo(t *testing.T) {
 	}
 
 	client := &Client{
-		log:          nil,
-		inventoryURL: "https://steplib.example",
-		api:          newFakeAPI(),
+		log:           nil,
+		inventoryName: "https://steplib.example",
+		api:           newFakeAPI(),
 	}
 
 	for name, tc := range cases {

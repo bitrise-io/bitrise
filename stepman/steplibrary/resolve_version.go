@@ -30,7 +30,7 @@ func (c Client) getStepVersionInfo(ctx context.Context, stepID, version string) 
 		return models.StepInfoModel{}, ResolvedStepVersion{}, fmt.Errorf("fetching available step IDs: %w", err)
 	}
 	if !slices.Contains(allSteps, stepID) {
-		return models.StepInfoModel{}, ResolvedStepVersion{}, fmt.Errorf("%s steplib does not contain %s step", c.inventoryURL, stepID)
+		return models.StepInfoModel{}, ResolvedStepVersion{}, fmt.Errorf("%s steplib does not contain %s step", c.inventoryName, stepID)
 	}
 
 	latestVersions, err := c.api.GetLatestStepVersions(ctx, stepID)
@@ -50,7 +50,7 @@ func (c Client) getStepVersionInfo(ctx context.Context, stepID, version string) 
 
 	//nolint:exhaustruct // Step and DefinitionPth aren't surfaced by the v2 API yet
 	return models.StepInfoModel{
-		Library:         c.inventoryURL,
+		Library:         c.inventoryName,
 		ID:              stepID,
 		Version:         resolvedVersion,
 		OriginalVersion: version,
@@ -74,14 +74,14 @@ func (c Client) resolveVersion(ctx context.Context, stepID, version string, cons
 			return "", fmt.Errorf("fetching all versions of `%s`: %w", stepID, err)
 		}
 		if !slices.Contains(allVersions, resolved) {
-			return "", fmt.Errorf("%s steplib does not contain %s step %s version", c.inventoryURL, stepID, resolved)
+			return "", fmt.Errorf("%s steplib does not contain %s step %s version", c.inventoryName, stepID, resolved)
 		}
 		return resolved, nil
 	case models.MajorLocked:
 		majorKey := strconv.FormatUint(constraint.Version.Major, 10)
 		v, ok := latestVersions.LatestByMajor[majorKey]
 		if !ok {
-			return "", fmt.Errorf("%s steplib does not contain %s step with major version %s", c.inventoryURL, stepID, majorKey)
+			return "", fmt.Errorf("%s steplib does not contain %s step with major version %s", c.inventoryName, stepID, majorKey)
 		}
 		return v, nil
 	case models.MinorLocked:
@@ -91,7 +91,7 @@ func (c Client) resolveVersion(ctx context.Context, stepID, version string, cons
 		}
 		resolved, err := resolveMinorLocked(allVersions, constraint.Version)
 		if err != nil {
-			return "", fmt.Errorf("%s steplib: %w", c.inventoryURL, err)
+			return "", fmt.Errorf("%s steplib: %w", c.inventoryName, err)
 		}
 		return resolved, nil
 	default:

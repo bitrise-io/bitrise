@@ -71,7 +71,7 @@ func New(log stepman.Logger, opts Options) *Activator {
 		log:     log,
 		opts:    opts,
 		fetcher: clients.Passthrough,
-		library: steplibrary.New(log, opts.SteplibAPIURLs, clients.Caching),
+		library: steplibrary.New(log, steplibrary.Inventory{Name: bitriseSteplibURL, URLs: opts.SteplibAPIURLs}, clients.Caching),
 	}
 }
 
