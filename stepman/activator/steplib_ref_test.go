@@ -287,7 +287,7 @@ func TestUseSteplibAPIFor(t *testing.T) {
 func TestWithDefaults(t *testing.T) {
 	//nolint:exhaustruct // exercising exactly the unset fields
 	got := withDefaults(Options{})
-	require.Equal(t, bitriseSteplibAPIURL, got.SteplibAPIURL)
+	require.Equal(t, defaultSteplibAPIURLs, got.SteplibAPIURLs)
 	require.Nil(t, got.PrecompiledStorageURLs)
 }
 

@@ -25,7 +25,7 @@ import (
 // downloading a precompiled step executable.
 var DefaultPrecompiledStorageURLs = []string{
 	"https://steplib.bitrise.io",
-	"https://storage.googleapis.com/bitrise-steplib-storage",
+	"https://storage.googleapis.com/steplib.bitrise.io",
 }
 
 // Options is the per-run configuration of step activation. It is passed in

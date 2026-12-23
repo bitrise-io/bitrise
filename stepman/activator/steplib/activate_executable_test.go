@@ -131,7 +131,7 @@ func TestBuildDownloadURLs(t *testing.T) {
 			},
 			expectedURLs: []string{
 				"https://steplib.bitrise.io/steps/step1.tar.gz",
-				"https://storage.googleapis.com/bitrise-steplib-storage/steps/step1.tar.gz",
+				"https://storage.googleapis.com/steplib.bitrise.io/steps/step1.tar.gz",
 			},
 		},
 		{
