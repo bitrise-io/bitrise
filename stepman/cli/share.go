@@ -186,5 +186,5 @@ func share(c *cli.Context) {
 }
 
 func getShareFilePath() string {
-	return filepath.Join(stepman.GetStepmanDirPath(), ShareFilename)
+	return filepath.Join(stepman.CacheDir(), ShareFilename)
 }

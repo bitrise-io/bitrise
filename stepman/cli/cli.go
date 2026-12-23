@@ -22,7 +22,7 @@ func before(c *cli.Context) error {
 	}
 
 	// Setup
-	err := stepman.CreateStepManDirIfNeeded()
+	err := stepman.EnsureCacheDir()
 	if err != nil {
 		return err
 	}

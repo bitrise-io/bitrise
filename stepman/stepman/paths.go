@@ -14,8 +14,6 @@ import (
 )
 
 const (
-	// StepmanDirname ...
-	StepmanDirname = ".stepman"
 	// RoutingFilename ...
 	RoutingFilename = "routing.json"
 	// CollectionsDirname ...
@@ -159,9 +157,8 @@ func readRouteMap() (SteplibRoutes, error) {
 	return routes, nil
 }
 
-// CreateStepManDirIfNeeded ...
-func CreateStepManDirIfNeeded() error {
-	return os.MkdirAll(GetStepmanDirPath(), 0777)
+func EnsureCacheDir() error {
+	return os.MkdirAll(CacheDir(), 0777)
 }
 
 // GetStepSpecPath ...
@@ -222,16 +219,29 @@ func GetStepCollectionDirPath(route SteplibRoute, id, version string) string {
 	return filepath.Join(GetLibraryBaseDirPath(route), "steps", id, version)
 }
 
-// GetStepmanDirPath ...
-func GetStepmanDirPath() string {
-	return filepath.Join(pathutil.UserHomeDir(), StepmanDirname)
+func CacheDir() string {
+	userCacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return filepath.Join(os.TempDir(), "bitrise-stepman")
+	}
+	return filepath.Join(userCacheDir, "bitrise", "stepman")
+}
+
+// RemoveLegacyStepmanDir deletes ~/.stepman, where stepman kept its data before
+// it moved to the user cache dir.
+func RemoveLegacyStepmanDir() error {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(userHome, ".stepman"))
 }
 
 // GetCollectionsDirPath ...
 func GetCollectionsDirPath() string {
-	return filepath.Join(GetStepmanDirPath(), CollectionsDirname)
+	return filepath.Join(CacheDir(), CollectionsDirname)
 }
 
 func getRoutingFilePath() string {
-	return filepath.Join(GetStepmanDirPath(), RoutingFilename)
+	return filepath.Join(CacheDir(), RoutingFilename)
 }

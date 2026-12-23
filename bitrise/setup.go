@@ -9,6 +9,7 @@ import (
 	"github.com/bitrise-io/bitrise/v3/configs"
 	"github.com/bitrise-io/bitrise/v3/log"
 	"github.com/bitrise-io/bitrise/v3/plugins"
+	"github.com/bitrise-io/bitrise/v3/stepman/stepman"
 	"github.com/bitrise-io/bitrise/v3/stepman/toolkits"
 	"github.com/bitrise-io/bitrise/v3/version"
 	"github.com/bitrise-io/go-utils/colorstring"
@@ -103,6 +104,10 @@ func RunSetup(logger log.Logger, appVersion string, setupMode SetupMode, doClean
 
 	if err := doSetupToolkits(logger); err != nil {
 		return fmt.Errorf("failed to do Toolkits setup, error: %s", err)
+	}
+
+	if err := stepman.RemoveLegacyStepmanDir(); err != nil {
+		log.Warnf("Failed to remove the unused ~/.stepman directory: %s", err)
 	}
 
 	log.Print()
