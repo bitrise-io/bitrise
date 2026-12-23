@@ -10,22 +10,31 @@ import (
 	"github.com/bitrise-io/bitrise/v3/stepman/stepman"
 )
 
+// Inventory is one StepLib V2 inventory, served by one or more mirrors.
+type Inventory struct {
+	// Name identifies the StepLib in errors and in StepInfoModel.Library,
+	// whichever mirror served the data.
+	Name string
+	// URLs are the base URLs of the mirrors, tried in order.
+	URLs []string
+}
+
 // Client reads a StepLib V2 inventory. It is a handle, not a resource: copying
 // one is cheap and safe, and every copy talks to the same inventory over the
 // same HTTP client. Any state added later (a response cache, say) must sit
 // behind a pointer or an interface so copies keep sharing it - a mutex or a
 // bare map field would break that, and go vet only catches the mutex.
 type Client struct {
-	log          stepman.Logger
-	inventoryURL string
-	api          API
+	log           stepman.Logger
+	inventoryName string
+	api           API
 }
 
-func New(log stepman.Logger, inventoryURLs []string, fetcher httpfetch.Client) Client {
+func New(log stepman.Logger, inventory Inventory, fetcher httpfetch.Client) Client {
 	return Client{
-		log:          log,
-		inventoryURL: inventoryURLs[0], // primary URL identifies the inventory
-		api:          NewHTTPAPI(log, inventoryURLs, fetcher),
+		log:           log,
+		inventoryName: inventory.Name,
+		api:           NewHTTPAPI(log, inventory.URLs, fetcher),
 	}
 }
 

@@ -30,7 +30,7 @@ func TestActivateStep_ResolvesExactVersion(t *testing.T) {
 
 	id := stepid.CanonicalID{SteplibSource: testSteplibURL, IDorURI: "hello-step", Version: "2.0.0"}
 
-	library := steplibrary.New(log, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
+	library := steplibrary.New(log, steplibrary.Inventory{Name: "test-steplib", URLs: []string{srv.URL}}, httpfetch.NewWithClient(srv.Client()))
 	resolved, err := ActivateStep(id, destination, stepYML, log, sourceOnlyOpts(), true, library, newFakeExecutableFetcher(t))
 	require.NoError(t, err)
 
@@ -50,7 +50,7 @@ func TestActivateStep_ResolvesMajorLock(t *testing.T) {
 
 	id := stepid.CanonicalID{SteplibSource: testSteplibURL, IDorURI: "hello-step", Version: "1"}
 
-	library := steplibrary.New(log, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
+	library := steplibrary.New(log, steplibrary.Inventory{Name: "test-steplib", URLs: []string{srv.URL}}, httpfetch.NewWithClient(srv.Client()))
 	resolved, err := ActivateStep(id, t.TempDir(), filepath.Join(t.TempDir(), "current_step.yml"), log, sourceOnlyOpts(), true, library, newFakeExecutableFetcher(t))
 	require.NoError(t, err)
 
@@ -65,7 +65,7 @@ func TestActivateStep_NonexistentVersionFails(t *testing.T) {
 
 	id := stepid.CanonicalID{SteplibSource: testSteplibURL, IDorURI: "hello-step", Version: "99.99.99"}
 
-	library := steplibrary.New(log, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
+	library := steplibrary.New(log, steplibrary.Inventory{Name: "test-steplib", URLs: []string{srv.URL}}, httpfetch.NewWithClient(srv.Client()))
 	_, err := ActivateStep(id, t.TempDir(), filepath.Join(t.TempDir(), "current_step.yml"), log, sourceOnlyOpts(), true, library, newFakeExecutableFetcher(t))
 	require.Error(t, err, "a version not in the inventory must fail resolution")
 }
@@ -80,7 +80,7 @@ func TestActivateStep_NoExecutable_ActivatesSource(t *testing.T) {
 	destination := t.TempDir()
 	id := stepid.CanonicalID{SteplibSource: testSteplibURL, IDorURI: "hello-step", Version: "2.0.0"}
 
-	library := steplibrary.New(log, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
+	library := steplibrary.New(log, steplibrary.Inventory{Name: "test-steplib", URLs: []string{srv.URL}}, httpfetch.NewWithClient(srv.Client()))
 	resolved, err := ActivateStep(id, destination, filepath.Join(t.TempDir(), "current_step.yml"), log, useBinary, true, library, newFakeExecutableFetcher(t))
 	require.NoError(t, err)
 
@@ -108,7 +108,7 @@ func TestActivateStep_ChoosesExecutable(t *testing.T) {
 	destination := t.TempDir()
 	id := stepid.CanonicalID{SteplibSource: testSteplibURL, IDorURI: "hello-step", Version: "2.0.0"}
 
-	library := steplibrary.New(log, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
+	library := steplibrary.New(log, steplibrary.Inventory{Name: "test-steplib", URLs: []string{srv.URL}}, httpfetch.NewWithClient(srv.Client()))
 	resolved, err := ActivateStep(id, destination, filepath.Join(t.TempDir(), "current_step.yml"), log, useBinary, true, library, newFakeExecutableFetcher(t))
 	require.NoError(t, err)
 
@@ -138,7 +138,7 @@ func TestActivateStep_ExecutableDownloadFails_FallsBackToSource(t *testing.T) {
 
 	fetcher := newFakeExecutableFetcher(t)
 	fetcher.downloadErr = errFakeDownload
-	library := steplibrary.New(log, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
+	library := steplibrary.New(log, steplibrary.Inventory{Name: "test-steplib", URLs: []string{srv.URL}}, httpfetch.NewWithClient(srv.Client()))
 	resolved, err := ActivateStep(id, destination, filepath.Join(t.TempDir(), "current_step.yml"), log, useBinary, true, library, fetcher)
 	require.NoError(t, err, "a failed executable download must fall back to source, not error")
 
