@@ -367,6 +367,78 @@ func TestNewWorkflowRunPlan_StepBundleInputs(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:           "sibling nested bundles do not overwrite each other's inputs",
+			modes:          WorkflowRunModes{},
+			targetWorkflow: "workflow1",
+			stepBundles: map[string]StepBundleModel{
+				"parent": {
+					Inputs: []envmanModels.EnvironmentItemModel{
+						{"P1": "1"},
+						{"P2": "2"},
+						{"P3": "3"},
+						{"P4": "4"},
+						{"P5": "5"},
+					},
+					Steps: []StepListItemStepOrBundleModel{
+						{"bundle::first": StepBundleListItemModel{}},
+						{"bundle::second": StepBundleListItemModel{}},
+					},
+				},
+				"first": {
+					Inputs: []envmanModels.EnvironmentItemModel{
+						{"FIRST_INPUT": "first-default"},
+					},
+					Steps: []StepListItemStepOrBundleModel{
+						{"first-step": stepmanModels.StepModel{}},
+					},
+				},
+				"second": {
+					Inputs: []envmanModels.EnvironmentItemModel{
+						{"SECOND_INPUT": "second-default"},
+					},
+					Steps: []StepListItemStepOrBundleModel{
+						{"second-step": stepmanModels.StepModel{}},
+					},
+				},
+			},
+			workflows: map[string]WorkflowModel{
+				"workflow1": {
+					Steps: []StepListItemModel{
+						{"bundle::parent": StepBundleListItemModel{}},
+					},
+				},
+			},
+			want: WorkflowRunPlan{
+				Version:          cliVersion(),
+				LogFormatVersion: "2",
+				StepBundlePlans: map[string]StepBundlePlan{
+					"uuid_1": {ID: "parent"},
+					"uuid_2": {ID: "first"},
+					"uuid_4": {ID: "second"},
+				},
+				ExecutionPlan: []WorkflowExecutionPlan{
+					{UUID: "uuid_6", WorkflowID: "workflow1", WorkflowTitle: "workflow1", Steps: []StepExecutionPlan{
+						{UUID: "uuid_3", StepID: "first-step", Step: stepmanModels.StepModel{}, StepBundleUUID: "uuid_2", StepBundleEnvs: []envmanModels.EnvironmentItemModel{
+							{"P1": "1"},
+							{"P2": "2"},
+							{"P3": "3"},
+							{"P4": "4"},
+							{"P5": "5"},
+							{"FIRST_INPUT": "first-default"},
+						}},
+						{UUID: "uuid_5", StepID: "second-step", Step: stepmanModels.StepModel{}, StepBundleUUID: "uuid_4", StepBundleEnvs: []envmanModels.EnvironmentItemModel{
+							{"P1": "1"},
+							{"P2": "2"},
+							{"P3": "3"},
+							{"P4": "4"},
+							{"P5": "5"},
+							{"SECOND_INPUT": "second-default"},
+						}},
+					}},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
