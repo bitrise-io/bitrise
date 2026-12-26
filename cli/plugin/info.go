@@ -54,9 +54,14 @@ func createPluginInfo(name string) (plugins.PluginInfoModel, error) {
 
 	pluginDefinitionPth := plugins.GetPluginDefinitionPath(plugin.Name)
 
+	versionStr := ""
+	if pluginVersionPtr != nil {
+		versionStr = pluginVersionPtr.String()
+	}
+
 	pluginInfo := plugins.PluginInfoModel{
 		Name:          plugin.Name,
-		Version:       pluginVersionPtr.String(),
+		Version:       versionStr,
 		Source:        route.Source,
 		Plugin:        plugin,
 		DefinitionPth: pluginDefinitionPth,
