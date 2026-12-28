@@ -2,6 +2,7 @@ package models
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	envmanModels "github.com/bitrise-io/bitrise/v3/envman/models"
@@ -345,7 +346,7 @@ func (builder *WorkflowRunPlanBuilder) processStepBundle(bundleID string, stepLi
 		return nil, err
 	}
 	if bundleContext != nil {
-		bundleEnvs = append(bundleContext.Envs, bundleEnvs...)
+		bundleEnvs = slices.Concat(bundleContext.Envs, bundleEnvs)
 	}
 
 	// Register Bundle Plan
