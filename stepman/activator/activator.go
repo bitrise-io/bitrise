@@ -6,10 +6,12 @@ import (
 	"github.com/bitrise-io/bitrise/v3/stepman/stepman"
 )
 
-const (
-	bitriseSteplibURL    = "https://github.com/bitrise-io/bitrise-steplib.git"
-	bitriseSteplibAPIURL = "https://steplib.bitrise.io/api"
-)
+const bitriseSteplibURL = "https://github.com/bitrise-io/bitrise-steplib.git"
+
+var defaultSteplibAPIURLs = []string{
+	"https://steplib.bitrise.io/api",
+	"https://storage.googleapis.com/steplib.bitrise.io/api",
+}
 
 // Options is the configuration of an Activator.
 type Options struct {
@@ -18,9 +20,9 @@ type Options struct {
 	// the git-clone path either way.
 	DisableSteplibAPI bool
 
-	// SteplibAPIURL is the base URL of the StepLib API. Empty means the
-	// canonical Bitrise inventory.
-	SteplibAPIURL string
+	// SteplibAPIURLs are the base URLs tried in order for StepLib API reads.
+	// Empty means the canonical Bitrise inventory.
+	SteplibAPIURLs []string
 
 	// DisablePrecompiled builds every step from source, even where the library
 	// offers a prebuilt executable.
@@ -38,8 +40,8 @@ type Options struct {
 
 // withDefaults fills in the values that Options leaves optional
 func withDefaults(opts Options) Options {
-	if opts.SteplibAPIURL == "" {
-		opts.SteplibAPIURL = bitriseSteplibAPIURL
+	if len(opts.SteplibAPIURLs) == 0 {
+		opts.SteplibAPIURLs = defaultSteplibAPIURLs
 	}
 	return opts
 }
@@ -69,7 +71,7 @@ func New(log stepman.Logger, opts Options) *Activator {
 		log:     log,
 		opts:    opts,
 		fetcher: clients.Passthrough,
-		library: steplibrary.New(log, opts.SteplibAPIURL, clients.Caching),
+		library: steplibrary.New(log, opts.SteplibAPIURLs, clients.Caching),
 	}
 }
 

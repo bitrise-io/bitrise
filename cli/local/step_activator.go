@@ -33,7 +33,7 @@ func newStepActivator(logger log.Logger, isOfflineMode bool) stepActivator {
 func activatorOptions(isOfflineMode bool) activator.Options {
 	return activator.Options{
 		DisableSteplibAPI:      isEnvDisabled(configs.SteplibUseAPIEnvKey),
-		SteplibAPIURL:          "",
+		SteplibAPIURLs:         nil,
 		DisablePrecompiled:     isEnvDisabled(configs.SteplibUseBinaryEnvKey),
 		PrecompiledStorageURLs: splitStorageURLs(os.Getenv(configs.SteplibStorageURLsEnvKey)),
 		IsOfflineMode:          isOfflineMode,

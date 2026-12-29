@@ -21,16 +21,11 @@ type Client struct {
 	api          API
 }
 
-// New builds a stepman.Client.
-// inventoryURL: the base URL of the API where metadata is fetched from.
-// fetcher: the HTTP client used for every inventory request. Callers pass one
-// in so that a single client, and therefore a single connection pool, can be
-// shared across everything a run fetches.
-func New(log stepman.Logger, inventoryURL string, fetcher httpfetch.Client) Client {
+func New(log stepman.Logger, inventoryURLs []string, fetcher httpfetch.Client) Client {
 	return Client{
 		log:          log,
-		inventoryURL: inventoryURL,
-		api:          NewHTTPAPI(inventoryURL, fetcher),
+		inventoryURL: inventoryURLs[0], // primary URL identifies the inventory
+		api:          NewHTTPAPI(log, inventoryURLs, fetcher),
 	}
 }
 

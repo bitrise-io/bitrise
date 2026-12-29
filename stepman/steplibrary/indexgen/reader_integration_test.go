@@ -48,7 +48,7 @@ func TestHTTPAPI_Integration(t *testing.T) {
 	srv := httptest.NewServer(http.FileServer(http.Dir(outDir)))
 	t.Cleanup(srv.Close)
 
-	api := steplibrary.NewHTTPAPI(srv.URL, httpfetch.NewWithClient(srv.Client()))
+	api := steplibrary.NewHTTPAPI(testLogger{t}, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
 	ctx := t.Context()
 
 	t.Run("GetAllStepIDs returns sample step IDs", func(t *testing.T) {

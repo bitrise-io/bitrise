@@ -10,6 +10,7 @@ import (
 	"github.com/bitrise-io/bitrise/v3/stepman/internal/httpfetch"
 	"github.com/bitrise-io/bitrise/v3/stepman/models"
 	"github.com/bitrise-io/bitrise/v3/stepman/steplibrary/steplibindex"
+	"github.com/bitrise-io/bitrise/v3/stepman/stepman"
 )
 
 // inventoryTimeout caps one inventory read, retries included. A server that
@@ -17,16 +18,28 @@ import (
 const inventoryTimeout = 60 * time.Second
 
 // HTTPAPI fetches the V2 inventory (step_ids/latest/versions/step-info/step.json)
-// over HTTP from a base URL.
+// over HTTP. The base URLs are mirrors of one inventory: when one is unavailable,
+// the next is tried.
 type HTTPAPI struct {
-	BaseURL string
-	Fetcher httpfetch.Client
+	log      stepman.Logger
+	baseURLs []string
+	fetcher  httpfetch.Client
+
+	// current is the index of the base URL in use. It only moves forward, so an
+	// outage costs one round of retries per execution, not one per API call.
+	current int
 }
 
-func NewHTTPAPI(baseURL string, fetcher httpfetch.Client) *HTTPAPI {
+func NewHTTPAPI(log stepman.Logger, baseURLs []string, fetcher httpfetch.Client) *HTTPAPI {
+	trimmed := make([]string, len(baseURLs))
+	for i, baseURL := range baseURLs {
+		trimmed[i] = strings.TrimRight(baseURL, "/")
+	}
 	return &HTTPAPI{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Fetcher: fetcher,
+		log:      log,
+		baseURLs: trimmed,
+		fetcher:  fetcher,
+		current:  0,
 	}
 }
 
@@ -94,21 +107,33 @@ func (h *HTTPAPI) GetStepSourceDownloadLocations(ctx context.Context) ([]models.
 	return out.DownloadLocations, nil
 }
 
-func (h *HTTPAPI) fetchJSON(ctx context.Context, path string, dst any) (err error) {
+func (h *HTTPAPI) fetchJSON(ctx context.Context, path string, dst any) error {
+	var err error
+	for i := h.current; i < len(h.baseURLs); i++ {
+		if err = h.fetchJSONFrom(ctx, h.baseURLs[i]+path, dst); err == nil {
+			h.current = i
+			return nil
+		}
+		h.log.Warnf("StepLib API request failed: %s", err)
+	}
+	return err
+}
+
+func (h *HTTPAPI) fetchJSONFrom(ctx context.Context, url string, dst any) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, inventoryTimeout)
 	defer cancel()
 
-	body, err := h.Fetcher.Get(ctx, h.BaseURL+path)
+	body, err := h.fetcher.Get(ctx, url)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if cerr := body.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("close response body for %s%s: %w", h.BaseURL, path, cerr)
+			err = fmt.Errorf("close response body for %s: %w", url, cerr)
 		}
 	}()
 	if derr := json.NewDecoder(body).Decode(dst); derr != nil {
-		return fmt.Errorf("decode %s%s: %w", h.BaseURL, path, derr)
+		return fmt.Errorf("decode %s: %w", url, derr)
 	}
 	return nil
 }

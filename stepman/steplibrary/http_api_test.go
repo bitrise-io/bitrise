@@ -40,7 +40,7 @@ func TestHTTPAPI(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	api := NewHTTPAPI(srv.URL, httpfetch.NewWithClient(srv.Client()))
+	api := NewHTTPAPI(nopLogger{}, []string{srv.URL}, httpfetch.NewWithClient(srv.Client()))
 	ctx := t.Context()
 
 	t.Run("GetAllStepIDs", func(t *testing.T) {
@@ -88,14 +88,12 @@ func TestHTTPAPI(t *testing.T) {
 }
 
 // TestHTTPAPI_fetchJSON_propagatesCloseError verifies the named-return + defer
-// pattern in fetchJSON: when decoding succeeds but closing the body fails, the
+// pattern in fetchJSONFrom: when decoding succeeds but closing the body fails, the
 // close error must surface as the call's error.
 func TestHTTPAPI_fetchJSON_propagatesCloseError(t *testing.T) {
 	closeErr := errors.New("boom")
-	api := &HTTPAPI{
-		BaseURL: "http://example.test",
-		Fetcher: fakeGetFetcher{body: `{"step_ids":["a","b"]}`, closeErr: closeErr},
-	}
+	api := NewHTTPAPI(nopLogger{}, []string{"http://example.test"},
+		fakeGetFetcher{body: `{"step_ids":["a","b"]}`, closeErr: closeErr})
 
 	_, gotErr := api.GetAllStepIDs(t.Context())
 	require.Error(t, gotErr, "GetAllStepIDs")
@@ -118,9 +116,67 @@ func TestHTTPAPICapsEachInventoryRead(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"step_ids":[]}`))}, nil
 		})})
 
-		_, err := NewHTTPAPI("http://steplib.invalid", fetcher).GetAllStepIDs(t.Context())
+		_, err := NewHTTPAPI(nopLogger{}, []string{"http://steplib.invalid"}, fetcher).GetAllStepIDs(t.Context())
 
 		require.NoError(t, err)
 		require.Equal(t, inventoryTimeout, remaining)
 	})
 }
+
+func TestHTTPAPIFallback(t *testing.T) {
+	const stepIDs = `{"step_ids":["script"]}`
+	respond := func(status int, body string) roundTripperFunc {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+	}
+	hang := func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+
+	tests := []struct {
+		name            string
+		primary, mirror roundTripperFunc
+		wantHosts       []string // over two reads
+		wantErr         string
+	}{
+		{name: "primary works", primary: respond(200, stepIDs), wantHosts: []string{"primary", "primary"}},
+		{name: "primary returns an error status", primary: respond(502, ""), mirror: respond(200, stepIDs), wantHosts: []string{"primary", "mirror", "mirror"}},
+		{name: "primary hangs", primary: hang, mirror: respond(200, stepIDs), wantHosts: []string{"primary", "mirror", "mirror"}},
+		{name: "both fail", primary: respond(502, ""), mirror: respond(503, ""), wantHosts: []string{"primary", "mirror", "primary", "mirror"}, wantErr: "503"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var gotHosts []string
+				transport := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					gotHosts = append(gotHosts, r.URL.Host)
+					if r.URL.Host == "primary" {
+						return tt.primary(r)
+					}
+					return tt.mirror(r)
+				})
+				api := NewHTTPAPI(nopLogger{}, []string{"http://primary", "http://mirror"}, httpfetch.NewWithClient(&http.Client{Transport: transport}))
+
+				for range 2 {
+					got, err := api.GetAllStepIDs(t.Context())
+					if tt.wantErr != "" {
+						require.ErrorContains(t, err, tt.wantErr)
+						continue
+					}
+					require.NoError(t, err)
+					require.Equal(t, []string{"script"}, got)
+				}
+				require.Equal(t, tt.wantHosts, gotHosts)
+			})
+		})
+	}
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Debugf(string, ...any) {}
+func (nopLogger) Errorf(string, ...any) {}
+func (nopLogger) Infof(string, ...any)  {}
+func (nopLogger) Warnf(string, ...any)  {}
