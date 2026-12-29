@@ -23,23 +23,41 @@ func GivenRoute() SteplibRoute {
 	}
 }
 
-func Test_GivenHomeDir_WhenGetStepmanDirPathCalled_ThenGoodPathReturned(t *testing.T) {
-	// Given
-	oldhome := os.Getenv("HOME")
-	err := os.Setenv("HOME", givenHomePath)
-	defer func() {
-		err := os.Setenv("HOME", oldhome)
-		require.NoError(t, err)
-	}()
+func TestCacheDir(t *testing.T) {
+	t.Setenv("HOME", givenHomePath)
+	t.Setenv("XDG_CACHE_HOME", "")
+	userCacheDir, err := os.UserCacheDir()
 	require.NoError(t, err)
 
-	expected := filepath.Join(givenHomePath, ".stepman")
+	assert.Equal(t, filepath.Join(userCacheDir, "bitrise", "stepman"), CacheDir())
+}
 
-	// When
-	actual := GetStepmanDirPath()
+func TestStepmanDirs_WithoutHome(t *testing.T) {
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	unrelatedDir := filepath.Join(workDir, ".stepman")
+	require.NoError(t, os.Mkdir(unrelatedDir, 0o755))
 
-	// Then
-	assert.Equal(t, expected, actual)
+	assert.True(t, filepath.IsAbs(CacheDir()))
+	require.Error(t, RemoveLegacyStepmanDir())
+	assert.DirExists(t, unrelatedDir, "must not delete relative to the working directory")
+}
+
+func TestRemoveLegacyStepmanDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	legacyDir := filepath.Join(home, ".stepman")
+	require.NoError(t, os.MkdirAll(filepath.Join(legacyDir, "step_collections"), 0o755))
+	require.NoError(t, EnsureCacheDir())
+
+	require.NoError(t, RemoveLegacyStepmanDir())
+	assert.NoDirExists(t, legacyDir)
+	assert.DirExists(t, CacheDir())
+
+	require.NoError(t, RemoveLegacyStepmanDir(), "removing a missing dir is not an error")
 }
 
 func Test_GivenStepmanDir_WhenGetCollectionDirPathCalled_ThenGoodPathReturned(t *testing.T) {
@@ -52,7 +70,7 @@ func Test_GivenStepmanDir_WhenGetCollectionDirPathCalled_ThenGoodPathReturned(t 
 	}()
 	require.NoError(t, err)
 
-	expected := filepath.Join(GetStepmanDirPath(), "step_collections")
+	expected := filepath.Join(CacheDir(), "step_collections")
 
 	// When
 	actual := GetCollectionsDirPath()

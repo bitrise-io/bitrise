@@ -39,7 +39,7 @@ func assertStepInfoContent(t *testing.T, variantName string, info models.StepInf
 
 // TestSteplibActivation drives activator.ActivateSteplibRefStep across the v1/v2
 // matrix against real steplib URLs. It runs in a hermetic $HOME so the first v1
-// activation clones bitrise-steplib into a throwaway ~/.stepman and the real
+// activation clones bitrise-steplib into a throwaway stepman cache and the real
 // cache is never touched. Each case logs its verdict, raw logs and timing;
 // paired cases print v1 then v2 adjacently for an eyeball diff.
 //
@@ -47,6 +47,7 @@ func assertStepInfoContent(t *testing.T, variantName string, info models.StepInf
 // via t.Setenv.
 func TestSteplibActivation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", "")
 
 	allVariants := []variant{v1Source, v1Precompiled, v2Source, v2Precompiled}
 
@@ -181,7 +182,8 @@ func TestSteplibActivation(t *testing.T) {
 // TestSteplibActivation_APISourceFreshEnv tests that API can fetch source even
 // if git steplib was never cloned. It sets up a clean $HOME.
 func TestSteplibActivation_APISourceFreshEnv(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // fresh: ~/.stepman is not set up
+	t.Setenv("HOME", t.TempDir()) // fresh: the stepman cache is not set up
+	t.Setenv("XDG_CACHE_HOME", "")
 
 	id := steplibStep("git-clone", "8.5.0")
 	r := activate(t, v2Source, id, false, false)

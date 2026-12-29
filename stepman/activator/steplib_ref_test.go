@@ -218,6 +218,7 @@ func TestActivateSteplibRefStep_APIEnabled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir()) // fresh: the git cloned steplib is not set up
+			t.Setenv("XDG_CACHE_HOME", "")
 
 			activatedStepDir := t.TempDir()
 			workDir := t.TempDir()
@@ -367,7 +368,7 @@ func BenchmarkActivateSteplibRefStep(b *testing.B) {
 		b.Run(tt.name, func(b *testing.B) {
 			for b.Loop() {
 				if tt.shouldCleanSteplib {
-					err := os.RemoveAll("~/.stepman")
+					err := os.RemoveAll(stepman.CacheDir())
 					require.NoError(b, err)
 				}
 				tmpDir, err := pathutil.NormalizedOSTempDirPath("activateStepLibStep")

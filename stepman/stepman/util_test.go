@@ -93,12 +93,13 @@ func TestDownloadStep(t *testing.T) {
 	)
 
 	// setup points HOME at a temp dir and registers a route, so the cache lands
-	// under the temp dir rather than the developer's real ~/.stepman. It returns the
+	// under the temp dir rather than the developer's real stepman cache. It returns the
 	// step's cache dir and its parent (where the staging dir is created).
 	setup := func(t *testing.T) (stepCacheDir, cacheParentDir string) {
 		t.Helper()
 		t.Setenv("HOME", t.TempDir())
-		require.NoError(t, CreateStepManDirIfNeeded())
+		t.Setenv("XDG_CACHE_HOME", "")
+		require.NoError(t, EnsureCacheDir())
 
 		route := SteplibRoute{SteplibURI: steplibURI, FolderAlias: "test-alias"}
 		require.NoError(t, SteplibRoutes{route}.writeToFile())
