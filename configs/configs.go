@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"syscall"
 	"time"
 
 	internalconfig "github.com/bitrise-io/bitrise/v3/internal/config"
@@ -156,8 +157,16 @@ func DeleteBitriseConfigDir() error {
 }
 
 func EnsureBitriseConfigDirExists() error {
-	confDirPth := GetBitriseHomeDirPath()
-	return pathutil.EnsureDirExist(confDirPth)
+	return EnsureDirExists(GetBitriseHomeDirPath())
+}
+
+// EnsureDirExists tolerates a read-only filesystem, such as a container started with --read-only.
+// Most commands never write to the dirs in ~/.bitrise, and the ones that do fail when they write.
+func EnsureDirExists(dir string) error {
+	if err := pathutil.EnsureDirExist(dir); err != nil && !errors.Is(err, syscall.EROFS) {
+		return err
+	}
+	return nil
 }
 
 func CheckIsCLIUpdateCheckRequired() bool {
