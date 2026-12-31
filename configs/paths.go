@@ -101,7 +101,7 @@ func InitPaths() error {
 	// --- Bitrise TOOLS
 	{
 		bitriseToolsDirPth := GetBitriseToolsDirPath()
-		if err := pathutil.EnsureDirExist(bitriseToolsDirPth); err != nil {
+		if err := EnsureDirExists(bitriseToolsDirPth); err != nil {
 			return err
 		}
 		pthWithBitriseTools := GeneratePATHEnvString(os.Getenv("PATH"), bitriseToolsDirPth)

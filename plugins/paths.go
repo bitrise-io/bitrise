@@ -8,7 +8,6 @@ import (
 
 	"github.com/bitrise-io/bitrise/v3/configs"
 	"github.com/bitrise-io/go-utils/fileutil"
-	"github.com/bitrise-io/go-utils/pathutil"
 	ver "github.com/hashicorp/go-version"
 )
 
@@ -172,7 +171,7 @@ func InitPaths() error {
 	bitriseDir := configs.GetBitriseHomeDirPath()
 	tmpPluginsDir := filepath.Join(bitriseDir, pluginsDirName)
 
-	if err := pathutil.EnsureDirExist(tmpPluginsDir); err != nil {
+	if err := configs.EnsureDirExists(tmpPluginsDir); err != nil {
 		return err
 	}
 

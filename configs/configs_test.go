@@ -3,6 +3,7 @@ package configs
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	internalconfig "github.com/bitrise-io/bitrise/v3/internal/config"
@@ -273,4 +274,11 @@ func TestResolveConfig_LegacyLoadFailure_StillResolvesDirAndGlobalLayers(t *test
 	require.Error(t, err)
 	require.Equal(t, internalconfig.DefaultAPIBaseURL, resolved.APIBaseURL)
 	require.Equal(t, "4.5.6", resolved.SetupVersion)
+}
+
+func TestEnsureDirExists_ReturnsErrorsUnrelatedToReadOnlyFilesystem(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+
+	require.ErrorIs(t, EnsureDirExists(filepath.Join(file, "dir")), syscall.ENOTDIR)
 }
