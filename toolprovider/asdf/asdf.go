@@ -93,9 +93,9 @@ func (a *AsdfToolProvider) InstallTool(tool provider.ToolRequest) (provider.Tool
 				}
 				return provider.ToolInstallResult{}, fmt.Errorf("resolve version: %w", err)
 			}
+		} else {
+			return provider.ToolInstallResult{}, fmt.Errorf("resolve version: %w", err)
 		}
-
-		return provider.ToolInstallResult{}, fmt.Errorf("resolve version: %w", err)
 	}
 
 	if resolution.IsInstalled {
