@@ -105,7 +105,7 @@ func parseSingleToolVersion(path string) (ToolVersion, error) {
 
 	return ToolVersion{
 		ToolName: provider.ToolID(toolName),
-		Version:  version,
+		Version:  normalizeVersion(toolName, version),
 	}, nil
 }
 
@@ -114,6 +114,35 @@ func inferToolID(filename string) provider.ToolID {
 	name := strings.TrimPrefix(filename, ".")
 	name = strings.TrimSuffix(name, "-version")
 	return alias.GetCanonicalToolID(provider.ToolID(name))
+}
+
+// versionPrefixes are accepted in the version file of the given tool (e.g. by rbenv, pyenv, nodenv, goenv, tfenv),
+// but they are not part of the version names that asdf and mise know.
+var versionPrefixes = map[provider.ToolID][]string{
+	"golang":    {"go-"},
+	"kubectl":   {"v"},
+	"nodejs":    {"node-v", "node-", "v"},
+	"python":    {"python-"},
+	"ruby":      {"ruby-"},
+	"terraform": {"v"},
+}
+
+// normalizeVersion converts a version from a tool-specific version file to the format used by asdf and mise.
+func normalizeVersion(toolID provider.ToolID, version string) string {
+	for _, prefix := range versionPrefixes[toolID] {
+		rest, found := strings.CutPrefix(version, prefix)
+		// Only version numbers are prefixed, names are not: ruby-dev is the actual name of a version.
+		if found && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+			return rest
+		}
+	}
+
+	if toolID == "nodejs" && version == "lts/*" {
+		// nvm's alias for the latest LTS release, mise calls it "lts".
+		return "lts"
+	}
+
+	return version
 }
 
 // flutterChannels are Flutter release channels that are not valid version specifiers
@@ -191,7 +220,7 @@ func parseNVMRC(path string) ([]ToolVersion, error) {
 			return nil, fmt.Errorf("%s: invalid version (empty after removing 'v' prefix)", path)
 		}
 		return []ToolVersion{
-			{ToolName: "node", Version: version},
+			{ToolName: "node", Version: normalizeVersion("nodejs", version)},
 		}, nil
 	}
 
